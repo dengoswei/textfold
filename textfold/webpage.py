@@ -23,9 +23,20 @@ from .fetch import UA, urlread
 
 LIMIT = 8 * 2**20   # no article's page is larger
 MIN_WORDS = 80      # fewer: a page that shows its text with scripts, or behind a sign-in
+UNSPACED = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")   # Thai, kana, Han: no spaces between words
 HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:\.0+)?(?:px|pt|em|rem|%)?\s*(?:;|$|!)"
                           r"|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$|!)", re.I)
 HIDDEN_CLASS = re.compile(r"(?:^|\s)(?:sr-only|visually-hidden|screen-reader-text|screenreader-only|hidden|d-none|is-hidden)(?:\s|$)")
+# hidden on a phone only: shown again from a width on (Tailwind's "hidden md:block", Bootstrap's "d-none d-md-block")
+SHOWN_CLASS = re.compile(r"(?:^|\s)(?:(?:sm|md|lg|xl|2xl):(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table|"
+                         r"contents|flow-root|list-item|not-sr-only)|d-(?:sm|md|lg|xl|xxl)-(?:block|inline|inline-block|flex|"
+                         r"inline-flex|grid|inline-grid|table|table-cell|table-row))(?:\s|$)")
+
+
+def word_count(text):
+    """A text's words, for MIN_WORDS: those spaces part, and a word for each two characters of Chinese, Japanese or
+    Thai, which leave none."""
+    return len(UNSPACED.sub(" ", text).split()) + len(UNSPACED.findall(text)) / 2
 
 
 def pid_of(url):
@@ -66,12 +77,14 @@ def _get(url):
 def visible(page, url):
     """The page as its reader sees it: hidden elements removed, links and pictures as full addresses."""
     from lxml import html as lhtml
+    if isinstance(page, str):   # (lxml refuses a text that names its encoding: an XHTML page's <?xml ... encoding=?>)
+        page = re.sub(r"^\ufeff?\s*<\?xml[^>]*\?>", "", page)
     root = lhtml.fromstring(page)
     root.make_links_absolute(url, resolve_base_href=True)
     # (one a browser's snapshot marked as not shown is left for _hover_marks: a note on its mark, or out after)
     gone = [el for el in root.iter() if isinstance(el.tag, str) and (el.get("aria-hidden") == "true" or el.tag in ("template", "noscript") or (
         not el.get("data-tf-css-hidden") and (el.get("hidden") is not None or HIDDEN_STYLE.search(el.get("style") or "")
-                                              or HIDDEN_CLASS.search(el.get("class") or ""))))]
+                                              or HIDDEN_CLASS.search(el.get("class") or "") and not SHOWN_CLASS.search(el.get("class")))))]
     for el in gone:
         if el.getparent() is not None:
             el.drop_tree()
@@ -502,7 +515,7 @@ def read(page, final):
     tex, embeds, panels = _tex(tree), _embeds(tree), _panels(tree)
     md = trafilatura.extract(tree, url=final, output_format="markdown", include_images=True, include_links=True,
                              include_tables=True, include_formatting=True, favor_recall=True) or ""
-    if len(HELD.sub("", md).split()) < MIN_WORDS:
+    if word_count(HELD.sub("", md)) < MIN_WORDS:
         raise ValueError("web-notext")
     info = about(tree, final)
     md = _put_back(_clean(md, info["title"]), tex, embeds, panels)
@@ -693,7 +706,7 @@ def read_view(view, page, final):
     for box in root.xpath('//div[@id="footnotes"]'):
         _footnote_list(box, root)
     html = lhtml.tostring(root, encoding="unicode")
-    if len(re.sub(r"<[^>]+>", " ", html).split()) < MIN_WORDS and not re.search(r"[぀-ヿ㐀-鿿]", html):
+    if word_count(re.sub(r"<[^>]+>", " ", html)) < MIN_WORDS:
         raise ValueError("web-notext")
     return html, info
 
@@ -725,7 +738,10 @@ def fetch(pid, progress=None):
         return pid
     url = store.read_text(d / "url.txt").strip()
     data, final, charset = _get(url)
-    page = data.decode(charset or "utf-8", "replace") if charset else data
+    try:
+        page = data.decode(charset, "replace") if charset else data
+    except LookupError:   # a charset Python does not know (utf8mb4): UTF-8, as most such pages are
+        page = data.decode("utf-8", "replace")
     md, html, info = read(page, final)
     pre = local.prefetch(re.findall(r'<img[^>]*\ssrc="([^"]+)"', html))
     return local.store_doc(pid, html, meta_of(pid, final, info), "source.md", md,

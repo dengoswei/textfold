@@ -10,6 +10,7 @@ shape, without places on pages (but a picture's): their headings keep the depth 
 Its id: pdf-<the first 16 hex digits of the file's SHA-256>, so the same file is the same document; another file's,
 doc-<the same>."""
 import hashlib
+import html as htmllib
 import json
 import re
 import shutil
@@ -63,6 +64,45 @@ def _text(s):
     return (s or "").strip()
 
 
+# in a PDF's words: a formula, by Pandoc's rule for $ (as markdown.py reads one), and the few tags its reader writes
+# (pdf-inspector's <sup>), kept as they are; an entity written already stays one
+MATH_SPAN = re.compile(r"\$\$.+?\$\$|(?<![\\$])\$(?=[^\s$])[^$\n]+?(?<=\S)\$(?![\d$])|\\\(.+?\\\)|\\\[.+?\\\]", re.S)
+INLINE_TAG = re.compile(r"</?(?:sup|sub|br)\s*/?>", re.I)
+
+
+def _esc(s, math=True):
+    """A PDF's words as Markdown reads them: "<", ">" and "&" as characters, not a tag or an entity ("x<y",
+    "List<String>"); its formulas as written, for KaTeX to read the "<" in them (math False: in HTML, a caption's,
+    where no formula is read, everything)."""
+    def plain(t):
+        out, pos = [], 0
+        for m in INLINE_TAG.finditer(t):
+            out += [htmllib.escape(t[pos:m.start()], quote=False), m.group(0)]
+            pos = m.end()
+        out.append(htmllib.escape(t[pos:], quote=False))
+        return re.sub(r"&amp;(#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);", r"&\1;", "".join(out), flags=re.I)
+    if not math:
+        return plain(s or "")
+    out, pos = [], 0
+    for m in MATH_SPAN.finditer(s or ""):
+        out += [plain(s[pos:m.start()]), m.group(0)]
+        pos = m.end()
+    out.append(plain((s or "")[pos:]))
+    return "".join(out)
+
+
+def _md_words(s):
+    """A file's words (office.py writes them as Markdown, escaped) as plain words: its title, its authors."""
+    return htmllib.unescape(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", s or ""))
+
+
+def _inline_html(md):
+    """A file's caption (office.py's Markdown) as the HTML a <figcaption> holds, where Markdown is not read."""
+    html, _ = markdown.to_html(md)
+    m = re.fullmatch(r"\s*<p>(.*)</p>\s*", html, re.S)
+    return m.group(1) if m else md
+
+
 def _md_escape_heading(s):
     return re.sub(r"\s+", " ", s).strip().lstrip("#").strip()
 
@@ -74,7 +114,7 @@ def _unwrap(s):
 
 
 # a link within the file (a footnote's mark, a slide's): its words
-LOCAL_LINK = re.compile(r'<a\s+href="#[^"]*"[^>]*>(.*?)</a>|(?<!!)\[([^\]]*)\]\((?!https?:|mailto:)[^)\s]*\)', re.S)
+LOCAL_LINK = re.compile(r'<a\s+href="#[^"]*"[^>]*>(.*?)</a>|(?<![!\\])\[([^\]]*)(?<!\\)\]\((?!https?:|mailto:)[^)\s]*\)', re.S)
 
 
 def _local_links(s):
@@ -202,6 +242,9 @@ def to_markdown(sc, name="", crops=None, want=None):
     # a PDF or a picture (a page); else a file whose structure is in it (Word, EPUB, ...): its headings' depths are
     # its own, its text is all the author's (no running heads, stamps or front matter to tell from it)
     paged = (sc.get("metadata", {}).get("file_suffix") or "pdf") == "pdf"
+    esc = _esc if paged else (lambda s, math=True: s)   # (a file's words come escaped: office._escape)
+    words = (lambda s: s) if paged else _md_words
+    in_html = (lambda s: _esc(s, math=False)) if paged else _inline_html   # (a caption, in its <figure>)
     blocks = [b for p in sc.get("pages", []) for b in p.get("blocks", []) if b.get("type") not in DROP]
     page_of = {id(b): p.get("page_idx", n) + 1 for n, p in enumerate(sc.get("pages", [])) for b in p.get("blocks", [])}
     zones = _zones(blocks, page_of)
@@ -219,15 +262,15 @@ def to_markdown(sc, name="", crops=None, want=None):
     # the title the page shows, when the engine found a whole one; else the file's own when it is words (it is often a
     # code: "11-nelson65 mc-nwf1"); else the file's name
     first = next((b for b in blocks if b.get("type") == "doc_title"), None)
-    shown = re.sub(r"\s+", " ", _unwrap(first.get("content"))) if first is not None else ""
+    shown = re.sub(r"\s+", " ", words(_unwrap(first.get("content")))) if first is not None else ""
     meta_title = re.sub(r"\s+", " ", _text(doc.get("title")))
     title = (shown if plausible(shown) and len(shown.split()) >= 3 else meta_title if plausible(meta_title)
              else shown if plausible(shown) else re.sub(r"[_-]+", " ", Path(name).stem).strip())
     # a file without a title of its own whose first line is a heading like no other (its title, set as a heading)
     heads = [b for b in blocks if b.get("type") == "paragraph_title"]
     lead = blocks[0] if not paged and first is None and not plausible(meta_title) and blocks and blocks[0] in heads else None
-    if lead is not None and plausible(_unwrap(lead.get("content"))) and [h.get("level") for h in heads].count(lead.get("level")) == 1:
-        title = re.sub(r"\s+", " ", _unwrap(lead.get("content")))
+    if lead is not None and plausible(words(_unwrap(lead.get("content")))) and [h.get("level") for h in heads].count(lead.get("level")) == 1:
+        title = re.sub(r"\s+", " ", words(_unwrap(lead.get("content"))))
     else:
         lead = None
     top = min((int(h.get("level") or 2) for h in heads if h is not lead), default=2)   # a file's shallowest heading
@@ -267,10 +310,10 @@ def to_markdown(sc, name="", crops=None, want=None):
                 want.append({"page": at[0], "box": at[1], "blocks": [id(m) for m in members]})
             src = (crops or {}).get((at[0], tuple(at[1])))
         imgs = "".join(f'<img src="{s}" alt="">' for s in ([src] if src else [m["image_source"] for m in members]))
-        cap = f"<figcaption>{caption}</figcaption>" if caption else ""
+        cap = f"<figcaption>{in_html(caption)}</figcaption>" if caption else ""
         place(f"<figure>{imgs}{cap}</figure>")
         if figure_notes:
-            place(" ".join(figure_notes))
+            place(esc(" ".join(figure_notes)))
             figure_notes.clear()
 
     def figure_caption(b):
@@ -289,10 +332,10 @@ def to_markdown(sc, name="", crops=None, want=None):
             content = re.sub(r"\s*\u21a9\ufe0e?", "", _local_links(content))   # (a footnote's way back to its mark: ↩)
             if kind == "text" and (ABSTRACT.match(_unwrap(content)) or REFS.match(_unwrap(content))):
                 kind, content = "paragraph_title", _unwrap(content)   # "Abstract", "**References**": a heading
-            if kind == "paragraph_title" and not seen_title and re.sub(r"\s+", " ", content) == title:
+            if kind == "paragraph_title" and not seen_title and re.sub(r"\s+", " ", words(content)) == title:
                 seen_title = True   # the title again, as the first heading (an e-book's title page)
                 continue
-            if front and kind == "text" and (re.sub(r"\s+", " ", content) in byline or DATE.match(content)):
+            if front and kind == "text" and (re.sub(r"\s+", " ", words(content)) in byline or DATE.match(words(content))):
                 continue   # the file's authors and date, under its title: its metadata has them
             if kind in ("text", "list"):
                 front = False
@@ -311,14 +354,14 @@ def to_markdown(sc, name="", crops=None, want=None):
         if paged and kind == "text" and not in_refs and NUMBERED.match(content) and len(content.split()) <= 10:
             kind = "paragraph_title"
         if kind == "doc_title":
-            if not seen_title and re.sub(r"\s+", " ", content) == title:
+            if not seen_title and re.sub(r"\s+", " ", words(content)) == title:
                 seen_title = True
                 continue
             kind = "paragraph_title"
         if kind == "paragraph_title":
             if not content or PANEL.match(content) or len(content) > 160:
                 if content and len(content) > 160:
-                    out.append(content)
+                    out.append(esc(content))
                 continue
             if DATE.match(content) or not re.search(r"[^\W\d_]", content):   # a date, a dotted rule
                 continue
@@ -327,7 +370,7 @@ def to_markdown(sc, name="", crops=None, want=None):
             if in_refs and refs_at is None:
                 refs_at = len(out)
             deep = depth(content) if paged else min(3, max(1, int(b.get("level") or top) - top + 1))
-            out.append("#" * (1 + deep) + " " + _md_escape_heading(content))
+            out.append("#" * (1 + deep) + " " + esc(_md_escape_heading(content)))
             continue
         if paged and front and has_heading and kind in ("text", "list") and (len(content.split()) < 25 or FRONT.search(content)):
             continue   # authors, affiliations, dates above the first heading (an abstract, an introduction stay)
@@ -341,9 +384,10 @@ def to_markdown(sc, name="", crops=None, want=None):
         if kind == "table":
             cap = figure_caption(b) or _caption_of(b)
             foot = " ".join(_text(c.get("content")) for c in b.get("footnotes") or [])
-            place("<figure>" + (f"<figcaption>{cap}</figcaption>" if cap else "") + _table_html(content) + "</figure>")
+            table = content if content.lower().startswith("<table") else esc(content)   # (pdf-inspector's, in Markdown)
+            place("<figure>" + (f"<figcaption>{in_html(cap)}</figcaption>" if cap else "") + _table_html(table) + "</figure>")
             if foot:
-                place(foot)
+                place(esc(foot))
             continue
         if kind == "equation":
             if content:
@@ -360,19 +404,19 @@ def to_markdown(sc, name="", crops=None, want=None):
         if kind == "ref_text" or (in_refs and kind in ("text", "list")):
             for line in content.splitlines():
                 if line.strip():
-                    out.append("- " + line.strip().lstrip("-• ").strip())
+                    out.append("- " + esc(line.strip().lstrip("-• ").strip()))
             continue
         if kind == "page_footnote":
-            notes.append(content)
+            notes.append(esc(content))
             continue
         if kind == "code":
             out.append("```\n" + content + "\n```")
             continue
         if content:
-            out.append(content)
+            out.append(esc(content))
     flush_figure()
     if figure_notes:
-        place(" ".join(figure_notes))
+        place(esc(" ".join(figure_notes)))
     if deferred:
         at = refs_at if refs_at is not None else len(out)
         out[at:at] = deferred

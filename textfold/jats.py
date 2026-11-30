@@ -336,7 +336,7 @@ def _node(n):
     if name == "disp-formula":
         return _formula(n, True)
     if name == "xref":
-        rid, kind = (n.get("rid") or "").split()[0] if n.get("rid") else "", n.get("ref-type", "")
+        rid, kind = ((n.get("rid") or "").split() or [""])[0], n.get("ref-type", "")   # (a rid of spaces: none)
         inner = _inline(n) or escape(rid)
         if kind == "bibr":
             return f'<cite class="ltx_cite"><a href="#{escape(rid)}">{inner}</a></cite>'
@@ -367,7 +367,7 @@ def _cites_only(sup):
     """A superscript that holds citations and nothing else but the commas and dashes between them."""
     tags = [c for c in sup.children if isinstance(c, Tag)]
     rest = "".join(str(c) for c in sup.children if not isinstance(c, Tag))
-    return bool(tags) and all(_local(c) == "xref" and c.get("ref-type") == "bibr" and c.get("rid") for c in tags) \
+    return bool(tags) and all(_local(c) == "xref" and c.get("ref-type") == "bibr" and (c.get("rid") or "").split() for c in tags) \
         and not re.sub(r"[\s,;–—-]", "", rest)
 
 

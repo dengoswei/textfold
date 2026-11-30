@@ -6,6 +6,7 @@ pictures in images/), so that pdfdoc stores them as it stores the engine's.
 
 When the engine is installed, these files go to it instead (it reads slides with formulas, OpenDocument and old Office
 files more completely); this is the reader for everyone else, and for a file the engine cannot read."""
+import codecs
 import copy
 import csv
 import email
@@ -25,7 +26,7 @@ from pathlib import Path
 from lxml import etree
 from lxml import html as lhtml
 
-from . import omml
+from . import omml, store
 from .pdfdoc import CAPTION, _unwrap as _plain
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -41,6 +42,9 @@ OPF = "{http://www.idpf.org/2007/opf}"
 IN, OUT, DIN, DOUT = chr(0xE000), chr(0xE001), chr(0xE002), chr(0xE003)
 TEXTUTIL = {"doc", "rtf", "odt"}   # read through macOS's textutil, which writes them as .docx
 MAX_ROWS, MAX_COLS = 1000, 50      # of a sheet: a table longer than this is not read as a text
+# an Office file or an e-book is a zip: unpacked, no part of it larger than MAX_PART, nor all of them together than
+# MAX_PARTS, and no part of more than BIG packed tighter than RATIO to one (a zip bomb: 300 MB of zeros in 0.3 MB)
+MAX_PART, MAX_PARTS, BIG, RATIO = 100 * 2**20, 2**30, 10 * 2**20, 200
 PICTURES = {"png": "png", "jpeg": "jpg", "jpg": "jpg", "gif": "gif", "webp": "webp", "svg+xml": "svg", "svg": "svg"}
 # names an Office file gives as its author that are no one's: the account, the program that wrote it
 NOBODY = re.compile(r"^(?:microsoft office user|microsoft account|administrator|admin|user|owner|unknown|author|"
@@ -68,6 +72,19 @@ def reads(ext):
         (ext in TEXTUTIL and sys.platform == "darwin" and bool(shutil.which("textutil")))
 
 
+def _zip(f):
+    """An Office file or an e-book opened as the zip it is, its parts' sizes checked before any is read (MAX_PART,
+    MAX_PARTS, BIG and RATIO). ValueError("bad-file"): a zip bomb."""
+    z = zipfile.ZipFile(f)
+    total = 0
+    for i in z.infolist():
+        total += i.file_size
+        if i.file_size > MAX_PART or total > MAX_PARTS or (i.file_size > BIG and i.file_size > RATIO * max(i.compress_size, 1)):
+            z.close()
+            raise ValueError("bad-file")
+    return z
+
+
 def _xml(data):
     return etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True))
 
@@ -76,18 +93,24 @@ def _tag(el):
     return etree.QName(el).localname.lower() if isinstance(el.tag, str) else ""
 
 
+def _plain_md(s):
+    """Words as Markdown reads them as words: no "<" taken for a tag, no "&" for an entity, and Markdown's marks
+    escaped (2*3*4 is not 2<em>3</em>4, a `name` not code, $x$ not a formula, a backslash a backslash)."""
+    return re.sub(r"([\\`*_\[\]$~|])", r"\\\1", html.escape(s, quote=False))
+
+
 def _escape(s):
-    """Text as Markdown reads it: no "<" taken for a tag, no "&" for an entity; a formula's LaTeX as it is (one on
-    a line of its own stays marked, for the paragraph to set it apart)."""
+    """Text as Markdown reads it (_plain_md); a formula's LaTeX as it is (one on a line of its own stays marked, for
+    the paragraph to set it apart)."""
     out, pos = [], 0
     for m in re.finditer(f"{IN}(.*?){OUT}|{DIN}(.*?){DOUT}", s, re.S):
-        out.append(html.escape(s[pos:m.start()], quote=False))
+        out.append(_plain_md(s[pos:m.start()]))
         if m.group(1) is not None:
             out.append(f"${m.group(1)}$" if m.group(1).strip() else "")
         else:
             out.append(f"{DIN}{m.group(2)}{DOUT}")
         pos = m.end()
-    out.append(html.escape(s[pos:], quote=False))
+    out.append(_plain_md(s[pos:]))
     return "".join(out)
 
 
@@ -420,8 +443,13 @@ def _mathml_tex(m):
 
 
 def _fragment(markup):
-    """Some HTML as an element holding it (a whole page's body, or a fragment in a div)."""
-    root = lhtml.fromstring(f"<div>{markup}</div>") if isinstance(markup, str) else lhtml.fromstring(markup)
+    """Some HTML as an element holding it: a whole page's body (an e-book's chapter, its <head> and <title> left out),
+    or a fragment (mammoth's) in a div."""
+    if isinstance(markup, str):   # (lxml refuses a text that names its encoding: an XHTML chapter's <?xml ... ?>)
+        markup = re.sub(r"^\ufeff?\s*<\?xml[^>]*\?>", "", markup)
+        if not re.search(r"<(?:html|head|body)[\s>]", markup, re.I):
+            return lhtml.fromstring(f"<div>{markup}</div>")
+    root = lhtml.document_fromstring(markup)
     body = root.find(".//body")
     return body if body is not None else root
 
@@ -440,12 +468,20 @@ def _core(z):
 # ── Word ──
 
 def _with_math(data):
-    """A .docx with its formulas (OMML) as LaTeX in runs of text, which mammoth keeps (it drops OMML)."""
-    zin, buf = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+    """A .docx with its formulas (OMML) as LaTeX in runs of text, which mammoth keeps (it drops OMML); as it is, when
+    it has none."""
+    zin, buf = _zip(io.BytesIO(data)), io.BytesIO()
+    texts = {n: zin.read(n) for n in ("word/document.xml", "word/footnotes.xml", "word/endnotes.xml") if n in zin.namelist()}
+    if not any(b"oMath" in raw for raw in texts.values()):
+        return io.BytesIO(data)
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            raw = zin.read(info.filename)
-            if info.filename in ("word/document.xml", "word/footnotes.xml", "word/endnotes.xml") and b"oMath" in raw:
+            if info.filename not in texts and not info.is_dir():   # (a picture: copied a piece at a time)
+                with zin.open(info) as src, zout.open(info, "w") as dst:
+                    shutil.copyfileobj(src, dst)
+                continue
+            raw = texts.get(info.filename, b"")
+            if b"oMath" in raw:
                 try:
                     root = _xml(raw)
                     for para in list(root.iter(omml.M + "oMathPara")):
@@ -473,7 +509,7 @@ def _replace(el, text):
 def _docx(path, doc):
     import mammoth
     data = Path(path).read_bytes()
-    doc.meta.update(_core(zipfile.ZipFile(io.BytesIO(data))))
+    doc.meta.update(_core(_zip(io.BytesIO(data))))
 
     def picture(image):
         with image.open() as f:
@@ -492,7 +528,8 @@ def _rels(z, part):
         root = _xml(z.read(f"{d}/_rels/{f}.rels"))
     except KeyError:
         return {}
-    return {r.get("Id"): (r.get("Target") if r.get("TargetMode") == "External" else posixpath.normpath(posixpath.join(d, r.get("Target") or "")),
+    return {r.get("Id"): (r.get("Target") if r.get("TargetMode") == "External"   # (an absolute one, "/ppt/slides/...": from the root)
+                          else posixpath.normpath(posixpath.join(d, r.get("Target") or "")).lstrip("/"),
                           (r.get("Type") or "").rsplit("/", 1)[-1]) for r in root.iter(PKG + "Relationship")}
 
 
@@ -556,6 +593,20 @@ def _markdown(runs):
     return "".join(out)
 
 
+def _html_runs(runs):
+    """A paragraph of a slide as HTML, for a table's cell (where Markdown is not read): its bold and italics as tags,
+    its formulas as $...$, as a Word table's cells have them."""
+    out = []
+    for text, b, it in runs:
+        t = html.escape(re.sub(f"[{IN}{DIN}](.*?)[{OUT}{DOUT}]", r"$\1$", text, flags=re.S), quote=False)
+        if t.strip() and it:
+            t = f"<i>{t}</i>"
+        if t.strip() and b:
+            t = f"<b>{t}</b>"
+        out.append(t)
+    return "".join(out).strip()
+
+
 def _slide_text(doc, body, bulleted):
     """A text box's paragraphs: a list where they are bulleted, else paragraphs (and formulas of their own)."""
     items = []
@@ -591,7 +642,7 @@ def _slide_text(doc, body, bulleted):
 
 
 def _pptx(path, doc):
-    z = zipfile.ZipFile(path)
+    z = _zip(path)
     doc.meta.update(_core(z))
     prels = _rels(z, "ppt/presentation.xml")
     order = [prels.get(s.get(REL + "id"), (None,))[0] for s in _xml(z.read("ppt/presentation.xml")).iter(PML + "sldId")]
@@ -640,7 +691,7 @@ def _slide_table(tbl):
         for tc in tr.iter(DML + "tc"):
             if tc.get("hMerge") or tc.get("vMerge"):
                 continue
-            text = "<br>".join(re.sub(f"[{IN}{DIN}](.*?)[{OUT}{DOUT}]", r"$\1$", _markdown(_runs(p)).strip()) for p in tc.iter(DML + "p"))
+            text = "<br>".join(_html_runs(_runs(p)) for p in tc.iter(DML + "p"))
             span = "".join(f' {a}="{tc.get(b)}"' for a, b in (("colspan", "gridSpan"), ("rowspan", "rowSpan")) if tc.get(b))
             cell = "th" if head and n == 0 else "td"
             cells.append(f"<{cell}{span}>{text}</{cell}>")
@@ -680,6 +731,7 @@ def _grid(rows):
 
 def _xlsx(path, doc):
     import openpyxl
+    _zip(path).close()
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     p = wb.properties
     doc.meta.update({"title": p.title or "", "authors": [p.creator] if p.creator else [],
@@ -687,7 +739,7 @@ def _xlsx(path, doc):
     sheets = []
     for ws in wb.worksheets:
         rows = []
-        for r in ws.iter_rows(values_only=True):
+        for r in ws.iter_rows(values_only=True, max_col=MAX_COLS):   # (one stray cell far out: every row as wide)
             rows.append(r)
             if len(rows) > MAX_ROWS * 2:   # (blank rows among them are left out later)
                 break
@@ -701,11 +753,30 @@ def _xlsx(path, doc):
     wb.close()
 
 
+WIDE = {"gbk", "gb2312", "gb18030", "cp936", "big5", "big5hkscs", "cp950", "cp932", "shift_jis", "euc_jp", "cp949", "euc_kr",
+        "johab"}   # a system's codepage of characters of two bytes (a Chinese, Japanese or Korean Windows's)
+
+
 def _decode(data):
-    for enc in ("utf-8-sig", "gb18030", "cp1252"):
+    """A text file's bytes as text, UTF-8 first (the BOM off), as local._read reads one; then by its bytes beyond ASCII.
+    In runs, as a Chinese text's characters of two bytes come: the system's codepage when it is one of those, else
+    GB18030; one by one between letters, as a Western text's accents: the system's codepage when it is one of a byte
+    to a character, else Windows-1252 (b"M\\xfcller" is "Müller", which GB18030 reads as "M黮ler")."""
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    cp = store.codepage()
+    try:
+        wide_cp = codecs.lookup(cp).name.replace("-", "_") in WIDE
+    except LookupError:
+        cp, wide_cp = "utf-8", False
+    runs = [len(r) for r in re.findall(rb"[\x80-\xff]+", data)]
+    wide = sum(n for n in runs if n >= 3) > 0.5 * sum(runs)
+    for enc in dict.fromkeys(([cp] if wide == wide_cp else []) + ["gb18030" if wide else "cp1252"]):
         try:
             return data.decode(enc)
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, LookupError):
             continue
     return data.decode("latin-1")
 
@@ -808,7 +879,11 @@ def _mhtml(path, doc):
         if body is None:
             continue
         if kind == "text/html" and page is None:
-            page, url = body.decode(part.get_content_charset() or "utf-8", "replace"), part.get("Content-Location")
+            try:
+                page = body.decode(part.get_content_charset() or "utf-8", "replace")
+            except LookupError:   # a charset Python does not know (utf8mb4): UTF-8, as most such pages are
+                page = body.decode("utf-8", "replace")
+            url = part.get("Content-Location")
         elif kind.startswith("image/") and part.get("Content-Location"):
             files[part.get("Content-Location")] = (body, kind)
     if page is None:
@@ -817,7 +892,7 @@ def _mhtml(path, doc):
 
 
 def _epub(path, doc):
-    z = zipfile.ZipFile(path)
+    z = _zip(path)
     rootfile = _xml(z.read("META-INF/container.xml")).find(".//{urn:oasis:names:tc:opendocument:xmlns:container}rootfile")
     opf_path = rootfile.get("full-path")
     opf, base = _xml(z.read(opf_path)), posixpath.dirname(opf_path)

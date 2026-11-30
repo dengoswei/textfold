@@ -14,8 +14,8 @@ python3 -m unittest tests.test_evals          # the bench itself, with a fake mo
 ## Profiling
 
 **Every call the app makes.** With `TEXTFOLD_PROFILE` set, `llm.call` appends one JSON line per model call: the
-task (told by the reply's schema: ladder, ladder-section, links, translate, translate-titles, translate-relevel, ask,
-record-ask, record-digest, record-compose), the model and reasoning level, whether it came from the cache, its time,
+task (told by the reply's schema: ladder, ladder-section, links, translate, translate-titles, translate-relevel, ask, ask-map (a
+question's first call from the map), record-ask, record-digest, record-compose), the model and reasoning level, whether it came from the cache, its time,
 the prompt's and reply's size in tokens (counted roughly: a CJK character one, four other characters one), its cost
 where the runtime reports one, a reasoning level dropped, and its error. Without the variable nothing changes.
 

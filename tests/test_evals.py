@@ -41,7 +41,7 @@ class Profile(unittest.TestCase):
         titles = {"type": "object", "properties": {"titles": {"type": "array"}}, "required": ["titles"]}   # (translate._titles)
         want = {"ladder": ladder.SCHEMA, "ladder-section": ladder.SECTION_SCHEMA, "links": links.SCHEMA,
                 "translate": translate.SCHEMA, "translate-relevel": translate.RELEVEL_SCHEMA, "translate-titles": titles,
-                "ask": notes.ASK_SCHEMA, "record-ask": record.ASK_SCHEMA, "record-digest": record.DIGEST_SCHEMA,
+                "ask": notes.ASK_SCHEMA, "ask-map": notes.ASK_MAP_SCHEMA, "record-ask": record.ASK_SCHEMA, "record-digest": record.DIGEST_SCHEMA,
                 "record-compose": record.COMPOSE_SCHEMA}
         for task, schema in want.items():
             self.assertEqual(llm.task_of(schema), task)

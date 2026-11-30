@@ -126,6 +126,7 @@ _TASKS = [   # (the keys of a schema's properties, the task), most specific firs
     ({"links"}, "links"),
     ({"titles"}, "translate-titles"),
     ({"units"}, "translate-relevel"),
+    ({"answer", "takeaway", "next", "need"}, "ask-map"),   # (a question's first call from the text's map: notes.ask)
     ({"answer", "takeaway", "next"}, "ask"),
     ({"answer", "takeaway"}, "record-ask"),
     ({"opening", "texts", "closing"}, "record-digest"),

@@ -63,8 +63,10 @@ Through Claude Code (`claude -p`), from the `TEXTFOLD_PROFILE` log of the runs b
 
 | task | model | s p50 | s p95 | prompt tokens (mean) | reply tokens |
 |---|---|---|---|---|---|
-| ladder | Haiku | 13.2 | 26.0 | 1,650 | 263 |
+| ladder | Haiku | 14.1 | 34.7 | 1,737 | 311 |
 | ask (built-in set) | Haiku | 7.0 | 10.2 | 1,247 | 214 |
+| ask, the text in full (QASPER) | Haiku | 8.1 | 10.4 | 8,100 | 285 |
+| links (QASPER) | Haiku | 22.0 | 52.4 | 2,375 | 416 |
 | judge (eval only) | Sonnet | 2.6 | 6.0 | 649 | 73 |
 
 
@@ -95,7 +97,32 @@ is too easy to tell good contexts apart. QASPER is for that. What it did show:
   money costs, only +12% truck mileage, so "costs are not stated, but mileage rose 12%" was the more careful answer.
   The gold answer is corrected. Read the rows behind a low score before blaming the prompt.
 
-**On QASPER, with the map**: a run is under way; see `evals/README.md` to reproduce it.
+**On QASPER, with the map** (the Ask of this branch). 8 papers of QASPER's dev set (8k to 15k tokens each), 17
+questions, one sample each. The papers are folded by Haiku first, as the app would, so the map holds the model's lines;
+Haiku answers, Sonnet judges:
+
+| variant | score ± se | evidence hit | prompt tokens (both calls) | second call | s p50 |
+|---|---|---|---|---|---|
+| current: the text in full (under 20k) | **0.94 ± 0.04** | **0.94** | 8,100 | – | **8.0** |
+| lean: the map, then the paragraphs it asks for | 0.88 ± 0.07 | 0.82 | 7,263 | 76% | 16.3 |
+| lean-one-call: the map, no second call | 0.79 ± 0.10 | 0.88 | 3,607 | – | 7.1 |
+| lean-no-passages: the map, no passages by the question's words | 0.85 ± 0.08 | 0.71 | 6,813 | 100% | 14.7 |
+
+- **For a paper, the text in full is the better context on every axis.** For papers of this length the map saves
+  only 10% of the tokens. Three in four questions ask for a second call, so it takes twice as long, and it scores
+  and cites lower. `auto`'s threshold (in full up to 20k tokens) is right for papers. Whether 20k should be higher is
+  the next question, run with `full` on longer texts.
+- **The map's second call earns its cost.** One call from the map loses 0.15 and is worse on 4 questions, better on
+  none. The second call is most of the difference between `lean` and `lean-one-call`.
+- **The passages by the question's words still matter** when the model can ask: without them the evidence hit falls
+  from 0.82 to 0.71 and every question needs a second call.
+- With 17 questions, only the gap between the full text and one call from the map is clearly more than noise. A
+  larger slice (`--papers 30 --per-paper 4`, 83 questions) would settle the rest; with four variants that is about
+  $8 at these models' prices (this run: about $1.5 for the answers and the judge, $0.4 for the fold), most of it the
+  judge.
+
+From the profile log of this run: a fold call took 14.1 s at p50 and 34.7 s at p95 (Haiku through Claude Code), and
+the links call 22 s. Folding 8 papers took 137 fold calls. The judge cost ten times what the answers did.
 
 ## Issues and opportunities
 
@@ -114,8 +141,9 @@ Each item says how it was found and how to check a fix (a variant to run against
    cross-encoder of 110 million parameters", a second sentence, was answered as "not given" when only the points were
    shown. The map's second call (`need`) is the remedy, and `lean-one-call` against `lean` measures what it buys.
    Retrieval stays lexical (IDF over word bags), so a Chinese question about an English text shares no words with it
-   and finds no passages. `lean-no-passages` shows how much the passages still add once the model can ask; if little,
-   cross-lingual retrieval is not worth building.
+   and finds no passages. On QASPER, `lean-no-passages` cut the evidence hit from 0.82 to 0.71, so passages still
+   matter once the model can ask. For texts long enough to need the map, retrieval that also works across languages
+   (over the paragraphs' translations and levels, or reranked by a cheap model) is worth trying, as a `lean` variant.
 4. **The fold's prompts share little prefix.** A fold call averages about 1,525 tokens, but only about 285 (19%) are
    identical across a paper's calls. The outline's `▶` marks each section differently, and the fixed rules come after
    the section's units. Providers that cache prompt prefixes automatically (OpenAI from 1,024 tokens, DeepSeek)

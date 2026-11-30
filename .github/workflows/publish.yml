@@ -1,5 +1,6 @@
 # TextFold to PyPI, when a version is tagged (v0.10.0): built here, uploaded through PyPI's trusted publishing, so that
-# no token is kept anywhere. The tag must name the version the code says it is (textfold/__init__.py).
+# no token is kept anywhere. The tag must name the version the code says it is (textfold/__init__.py), and the tests
+# pass before it is built.
 name: publish
 
 on:
@@ -9,8 +10,12 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -18,6 +23,13 @@ jobs:
         run: |
           code=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' textfold/__init__.py)
           test "${GITHUB_REF_NAME#v}" = "$code" || { echo "tag $GITHUB_REF_NAME, code $code"; exit 1; }
+      - run: python -m pip install -e . pytest
+      - name: The tests
+        run: python -m pytest tests -q
+        env:
+          HOME: ${{ runner.temp }}
+          TEXTFOLD_DATA: ${{ runner.temp }}/data
+          TEXTFOLD_NO_MODELS: '1'
       - run: python -m pip install --upgrade build twine
       - run: python -m build
       - run: python -m twine check dist/*
@@ -37,4 +49,4 @@ jobs:
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086   # v1.14.3

@@ -73,7 +73,10 @@ describe("the first-run welcome marker", () => {
 
 	test("markWelcomed swallows an unwritable path instead of throwing", async () => {
 		const keys = await importKeys();
-		expect(() => keys.markWelcomed("/nonexistent-dir-xyz/marker")).not.toThrow();
-		expect(keys.hasBeenWelcomed("/nonexistent-dir-xyz/marker")).toBe(false);
+		// under a file, not a folder: unwritable even as root, and nothing made outside TMP
+		writeFileSync(TMP + "/a-file", "");
+		const marker = TMP + "/a-file/marker";
+		expect(() => keys.markWelcomed(marker)).not.toThrow();
+		expect(keys.hasBeenWelcomed(marker)).toBe(false);
 	});
 });

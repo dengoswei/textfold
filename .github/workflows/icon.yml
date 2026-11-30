@@ -8,11 +8,16 @@ on:
     paths: ['desktop/build/icon.icon/**', '.github/workflows/icon.yml']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   compile:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: actool, as electron-builder runs it for a .icon
         run: |
           actool --version | grep -A1 short-bundle-version

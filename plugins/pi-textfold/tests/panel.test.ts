@@ -18,7 +18,12 @@ describe("wrapText", () => {
 
   test("breaks a word that never fits", () => {
     const lines = wrapText("x".repeat(90), 78);
-    expect(lines[0]!.length).toBeLessThanOrEqual(78);
+    expect(lines).toEqual(["x".repeat(78), "x".repeat(12)]);
+  });
+
+  test("a word broken is not written again after its pieces", () => {
+    expect(wrapText("ab abcdefghijkl xy", 5)).toEqual(["ab", "abcde", "fghij", "kl xy"]);
+    expect(wrapText("abcdefghij", 5)).toEqual(["abcde", "fghij"]);
   });
 });
 

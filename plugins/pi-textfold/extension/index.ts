@@ -266,23 +266,29 @@ export default function textfoldFold(pi: ExtensionAPI) {
 	// é where ...), so alt+1..5 alone binds only on US/direct layouts and a
 	// per-layout table would chase every keyboard forever. The learned keys register
 	// at every load, so the level you taught Alt for is the level it folds to — on
-	// any keyboard Pi can name a key for.
+	// any keyboard Pi can name a key for. Each key is registered once, and folds to the
+	// level it is bound to when pressed (levelOf): Pi has no way to unregister one, so a
+	// key taught before and taught away since must look its level up, not keep it.
+	const levelOf = (key: string): Level | undefined => {
+		for (const n of [1, 2, 3, 4, 5] as const) if (learnedKeys?.[String(n)] === key) return n;
+		const m = /^alt\+([1-5])$/.exec(key);
+		return m ? (Number(m[1]) as Level) : undefined;
+	};
+	const registered = new Set<string>();
 	const registerLevelKeys = (learned?: KeysMap) => {
 		DEBUG?.(`registerLevelKeys learned=${learned ? JSON.stringify(learned) : "none"}`);
 		for (const n of [1, 2, 3, 4, 5] as const) {
-			pi.registerShortcut(`alt+${n}` as KeyId, {
-				description: `Fold replies to ${levelName(n)}`,
-				handler: async (ctx) => apply(n, ctx),
-			});
 			const taught = learned?.[String(n)];
-			if (taught && taught !== `alt+${n}`) {
-				DEBUG?.(`registerLevelKeys taught level=${n} key=${taught}`);
-
-				pi.registerShortcut(taught as KeyId, {
-					description: `Fold replies to ${levelName(n)} (the key you taught /fold calibrate)`,
+			for (const key of [`alt+${n}`, ...(taught && taught !== `alt+${n}` ? [taught] : [])]) {
+				if (registered.has(key)) continue;
+				registered.add(key);
+				DEBUG?.(`registerLevelKeys level=${n} key=${key}`);
+				pi.registerShortcut(key as KeyId, {
+					description: key === taught ? `Fold replies to ${levelName(n)} (the key you taught /fold calibrate)` : `Fold replies to ${levelName(n)}`,
 					handler: async (ctx) => {
-						DEBUG?.(`shortcut fired level=${n} taught`);
-						await apply(n, ctx as ExtensionContext);
+						const now = levelOf(key);
+						DEBUG?.(`shortcut fired key=${key} level=${now ?? "none"}`);
+						if (now) await apply(now, ctx as ExtensionContext);
 					},
 				});
 			}
@@ -330,25 +336,31 @@ export default function textfoldFold(pi: ExtensionAPI) {
 		let bare = false; // the last key came without Alt (a Mac's Option+1 types ¡)
 		await cmdCtx.ui.custom((tui, _theme, _kb, done) => {
 		const finish = (save: boolean): boolean => {
-			if (save) {
-			saveKeys(keysFile(), taught as KeysMap);
-				learnedKeys = loadKeys();
-				registerLevelKeys(learnedKeys);
-				const summary = levels
-					.map((n) => `${n}=${taught[String(n)] ?? `alt+${n}`}`)
-					.join("  ");
-				cmdCtx.ui.notify(`Saved your keys — every session starts with them: ${summary}`, "info");
-				// Pi snapshots the shortcut map once at editor setup, so re-registered ids
-				// dispatch only after that snapshot rebuilds. Reloading makes the taught
-				// keys dispatch in THIS session; every next session loads them from the
-				// file anyway (session_start → registerLevelKeys). Level continuity is on
-				// disk (persist), so the reload does not move what you were reading.
-				const rl = (cmdCtx as unknown as { reload?: () => Promise<void> }).reload;
-				if (typeof rl === "function") void rl.call(cmdCtx).catch(() => DEBUG?.("reload after teaching failed"));
-			}
+			// (always closed: a key file that cannot be written is said, not thrown into Pi's input loop)
+			try {
+				if (save) {
+					saveKeys(keysFile(), taught as KeysMap);
+					learnedKeys = loadKeys();
+					registerLevelKeys(learnedKeys);
+					const summary = levels
+						.map((n) => `${n}=${taught[String(n)] ?? `alt+${n}`}`)
+						.join("  ");
+					cmdCtx.ui.notify(`Saved your keys — every session starts with them: ${summary}`, "info");
+					// Pi snapshots the shortcut map once at editor setup, so re-registered ids
+					// dispatch only after that snapshot rebuilds. Reloading makes the taught
+					// keys dispatch in THIS session; every next session loads them from the
+					// file anyway (session_start → registerLevelKeys). Level continuity is on
+					// disk (persist), so the reload does not move what you were reading.
+					const rl = (cmdCtx as unknown as { reload?: () => Promise<void> }).reload;
+					if (typeof rl === "function") void rl.call(cmdCtx).catch(() => DEBUG?.("reload after teaching failed"));
+				}
+			} catch (err) {
+				cmdCtx.ui.notify(`Could not save your keys to ${keysFile()}: ${err instanceof Error ? err.message : String(err)}`, "error");
+			} finally {
 				done(undefined);
-				return true;
-			};
+			}
+			return true;
+		};
 			return {
 				invalidate: (): void => {},
 				render: (width: number): string[] => {

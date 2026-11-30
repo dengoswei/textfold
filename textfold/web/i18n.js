@@ -654,18 +654,18 @@ window.DR_I18N = (() => {
   // how much of the text a question is asked with (Settings › Models, under Answering questions): notes.CONTEXTS
   const ctx = (w) => ({ st_ctx: w[0], ctx_lean: w[1], ctx_auto: w[2], ctx_full: w[3] });
   const CX = {
-    en: ctx(['Context for questions', 'Fewest tokens: its outline, and the passages a question needs', 'Automatic: a short text in full, a long one by its outline', 'The whole text, whenever the model can take it']),
-    zh: ctx(['提问时提供的上下文', '最省 token：大纲，加上问题需要的段落', '自动：短文给全文，长文给大纲', '全文：只要模型放得下就给全文']),
-    'zh-Hant': ctx(['提問時提供的上下文', '最省 token：大綱，加上問題需要的段落', '自動：短文給全文，長文給大綱', '全文：只要模型放得下就給全文']),
-    ja: ctx(['質問に渡す文脈', 'トークン最小：アウトラインと、質問に必要な段落', '自動：短い文書は全文、長い文書はアウトライン', '全文：モデルに収まる限り全文']),
-    ko: ctx(['질문에 주는 맥락', '토큰 최소: 개요와 질문에 필요한 단락', '자동: 짧은 글은 전문, 긴 글은 개요', '전문: 모델이 받을 수 있으면 항상 전문']),
-    es: ctx(['Contexto de las preguntas', 'Menos tokens: su esquema y los pasajes que la pregunta necesita', 'Automático: un texto corto entero, uno largo por su esquema', 'El texto entero, siempre que el modelo lo admita']),
-    fr: ctx(['Contexte des questions', 'Le moins de jetons : son plan et les passages dont la question a besoin', 'Automatique : un texte court en entier, un long par son plan', 'Le texte entier, dès que le modèle peut le prendre']),
-    de: ctx(['Kontext für Fragen', 'Wenigste Tokens: die Gliederung und die Absätze, die die Frage braucht', 'Automatisch: ein kurzer Text ganz, ein langer über seine Gliederung', 'Der ganze Text, wann immer das Modell ihn aufnehmen kann']),
-    pt: ctx(['Contexto das perguntas', 'Menos tokens: o esboço e os trechos de que a pergunta precisa', 'Automático: um texto curto inteiro, um longo pelo esboço', 'O texto inteiro, sempre que o modelo comportar']),
-    it: ctx(['Contesto delle domande', 'Meno token: lo schema e i passaggi che servono alla domanda', 'Automatico: un testo breve intero, uno lungo dal suo schema', 'Il testo intero, ogni volta che il modello lo accetta']),
-    ru: ctx(['Контекст для вопросов', 'Меньше всего токенов: план текста и нужные вопросу абзацы', 'Автоматически: короткий текст целиком, длинный — по плану', 'Весь текст, если модель его вмещает']),
-    hi: ctx(['सवालों के लिए संदर्भ', 'सबसे कम टोकन: रूपरेखा और सवाल के लिए ज़रूरी अंश', 'स्वचालित: छोटा पाठ पूरा, लंबा पाठ रूपरेखा से', 'पूरा पाठ, जब भी मॉडल उसे ले सके']),
+    en: ctx(['Context for questions', 'Fewest tokens: its outline, and the passages a question needs', 'Automatic: a short text in full, a long one by its outline', 'The whole text, unless it is very long']),
+    zh: ctx(['提问时提供的上下文', '最省 token：大纲，加上问题需要的段落', '自动：短文给全文，长文给大纲', '全文：除非特别长，都给全文']),
+    'zh-Hant': ctx(['提問時提供的上下文', '最省 token：大綱，加上問題需要的段落', '自動：短文給全文，長文給大綱', '全文：除非特別長，都給全文']),
+    ja: ctx(['質問に渡す文脈', 'トークン最小：アウトラインと、質問に必要な段落', '自動：短い文書は全文、長い文書はアウトライン', '全文：極端に長くない限り全文']),
+    ko: ctx(['질문에 주는 맥락', '토큰 최소: 개요와 질문에 필요한 단락', '자동: 짧은 글은 전문, 긴 글은 개요', '전문: 아주 길지 않으면 항상 전문']),
+    es: ctx(['Contexto de las preguntas', 'Menos tokens: su esquema y los pasajes que la pregunta necesita', 'Automático: un texto corto entero, uno largo por su esquema', 'El texto entero, salvo que sea muy largo']),
+    fr: ctx(['Contexte des questions', 'Le moins de jetons : son plan et les passages dont la question a besoin', 'Automatique : un texte court en entier, un long par son plan', 'Le texte entier, sauf s’il est très long']),
+    de: ctx(['Kontext für Fragen', 'Wenigste Tokens: die Gliederung und die Absätze, die die Frage braucht', 'Automatisch: ein kurzer Text ganz, ein langer über seine Gliederung', 'Der ganze Text, außer er ist sehr lang']),
+    pt: ctx(['Contexto das perguntas', 'Menos tokens: o esboço e os trechos de que a pergunta precisa', 'Automático: um texto curto inteiro, um longo pelo esboço', 'O texto inteiro, a menos que seja muito longo']),
+    it: ctx(['Contesto delle domande', 'Meno token: lo schema e i passaggi che servono alla domanda', 'Automatico: un testo breve intero, uno lungo dal suo schema', 'Il testo intero, salvo che sia molto lungo']),
+    ru: ctx(['Контекст для вопросов', 'Меньше всего токенов: план текста и нужные вопросу абзацы', 'Автоматически: короткий текст целиком, длинный — по плану', 'Весь текст, если он не слишком длинный']),
+    hi: ctx(['सवालों के लिए संदर्भ', 'सबसे कम टोकन: रूपरेखा और सवाल के लिए ज़रूरी अंश', 'स्वचालित: छोटा पाठ पूरा, लंबा पाठ रूपरेखा से', 'पूरा पाठ, जब तक वह बहुत लंबा न हो']),
   };
   for (const [code, words] of Object.entries(CX)) Object.assign(S[code], words);
   // several files at once (app.js, addFiles): the upload under way, what came of them, why one was not taken

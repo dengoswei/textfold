@@ -186,6 +186,9 @@ comes first."""
 FULL_TOKENS = 20000   # the paper in full for every question, when it is no longer (a paper's body, most often): about
                       # 80,000 characters of English or 20,000 of Chinese. A longer text, a book, is given as its map
                       # (MAP_TOKENS) and the paragraphs the question needs, in the authors' words (see prompt)
+FULL_MOST = 60000     # in full whenever the model takes it (CONTEXTS full), up to this (or the reader's own number, if
+                      # more): a model whose error does not say it was too long (TOO_LONG), or that cuts it short
+                      # without a word, is not sent a whole book on the chance
 FULL_HEAD = "The paper in full, section by section, each paragraph in the authors' words after its number:"
 MAP_HEAD = ("The paper's map, section by section (§1, §2...): each section's summary, then each paragraph's point after its "
             "number (a line written by a model, or the paragraph's first words). The authors' own words of the paragraphs "
@@ -228,13 +231,13 @@ def _numbered(doc):
 
 def _full(doc, tag, limit=None):
     """The paper in full, its paragraphs numbered in order (tag), under its sections' titles; None when it is longer
-    than limit (tokens; FULL_TOKENS when not given, none at all when it is 0: CONTEXTS full)."""
+    than limit (tokens; FULL_TOKENS when not given)."""
     units, atoms = doc["units"], doc["atoms"]
     secs = [((f"## {c.get('num') or ''} {c.get('title') or ''}".replace("##  ", "## ").rstrip() if c else ""), us)
             for c, us in _sections(doc)]
     texts = {u: plain(units[u]["toks"], atoms) for _, us in secs for u in us}
     limit = FULL_TOKENS if limit is None else limit
-    if limit and _rough_tokens("".join(texts.values())) > limit:
+    if _rough_tokens("".join(texts.values())) > limit:
         return None
     return "\n\n".join(((head + "\n") if head else "") + "\n".join(f"[{tag(u)}] {texts[u]}" for u in us) for head, us in secs if us)
 
@@ -291,7 +294,8 @@ def _fit(doc, uids, budget, query, lang):
 # How much of a text a question is asked with, as the reader chose in the settings (models.ask_context):
 #   lean  the fewest tokens: always its map and the paragraphs the question needs (a second call when it needs more)
 #   auto  in full when it is short (FULL_TOKENS, or the reader's own number), else as lean
-#   full  in full whenever the model takes it (a text too long for the model: as lean)
+#   full  in full whenever the model takes it, up to FULL_MOST (or the reader's own number, if more); longer, or too
+#         long for the model: as lean
 CONTEXTS = ("lean", "auto", "full")
 
 
@@ -318,7 +322,7 @@ def _prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=Tr
     order = _numbered(doc)
     tag = lambda uid: order[uid]  # noqa: E731
     full = full and context != "lean"
-    paper = _full(doc, tag, 0 if context == "full" else limit) if full else None
+    paper = _full(doc, tag, max(FULL_MOST, limit or 0) if context == "full" else limit) if full else None
     if paper is None:
         return _map_prompt(doc, note, question, lang, earlier, ui, tools, order)
     a = note["anchor"]
@@ -442,7 +446,8 @@ def _map_prompt(doc, note, question, lang, earlier, ui, tools, order):
     name, whose = LEVELS.get(a.get("level", 4), LEVELS[4])
     quote = _quote(a)
     words = lambda uid: f"[{tag(uid)}] {plain(units[uid]['toks'], atoms)}"  # noqa: E731
-    abstract = " ".join(plain(units[uid]["toks"], atoms) for c in chunks if c["id"] == "abstract" for uid in c["units"] if uid in units)
+    opening = [uid for c in chunks if c["id"] == "abstract" for uid in c["units"] if uid in units]   # (given in its words, as read)
+    abstract = " ".join(plain(units[uid]["toks"], atoms) for uid in opening)
     if whole:
         where = (f"They are reading at the {name} level of a zoomable reader and asked about the paper as a whole. Answer "
                  "from the authors' text: the map above gives every paragraph's point; passages in the authors' words follow.")
@@ -466,7 +471,7 @@ def _map_prompt(doc, note, question, lang, earlier, ui, tools, order):
         sec_units = [u for u in (chunk or {}).get("units", []) if u in units]
         own = _fit(doc, sec_units, SECTION_TOKENS, f"{question} {quote}", lang)
         body = "The section's paragraphs, in the authors' words:\n" + "\n".join(words(u) for u in own) if own else ""
-    found = retrieve(doc, f"{question} {quote}", lang, skip=set(own), k=8 if whole else 5)
+    found = retrieve(doc, f"{question} {quote}", lang, skip=set(own) | set(opening), k=8 if whole else 5)
     passages = "\n\n".join(f"[{tag(uid)}] {plain(units[uid]['toks'], atoms)[:900]}" for uid in found)
     cited = [c for t in list(earlier)[-1:] for c in t.get("cites") or [] if c in units and c not in own and c not in found][:4]
     before = ("Paragraphs the earlier answers cited, in the authors' words:\n" + "\n".join(words(u) for u in cited) + "\n\n") if cited else ""
@@ -496,7 +501,7 @@ Passages from elsewhere in the paper that share words with the question:
 Paragraphs you may cite:
 Any paragraph number in the paper's map above.
 """
-    given = set(own) | set(found) | set(cited)
+    given = set(own) | set(found) | set(cited) | set(opening)
     return kinds.adapt(text, doc["meta"]), {v: k for k, v in order.items()}, {"map": True, "given": given, "secs": secs}
 
 

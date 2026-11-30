@@ -171,6 +171,45 @@ class Map(unittest.TestCase):
         self.assertIn("ask for §", out)
 
 
+class Written(unittest.TestCase):
+    """A text with its levels written by a model (a section's summary), and an opening paragraph (the abstract)."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(store, "DATA", Path(tmp.name))
+        patch.start()
+        self.addCleanup(patch.stop)
+        pid = local.import_text("# Pruning\n\nWe study the pruning of big networks.\n\n" + TEXT.split("\n", 1)[1], "pruning.md")
+        self.doc = store.assemble(pid)
+        sec = next(c for c in self.doc["chunks"] if c["id"] != "abstract")
+        sec["lad"] = {"take": [{"t": "Magnitude", "s": 1}, {"t": "pruning", "s": 1}, {"t": "each", "s": 1}, {"t": "epoch."}]}
+        self.opening = next(c for c in self.doc["chunks"] if c["id"] == "abstract")["units"][0]
+
+    def test_a_sections_summary_is_in_the_map(self):
+        out = notes._map(self.doc, lambda u: notes._numbered(self.doc)[u])
+        self.assertIn(": Magnitude pruning each epoch.", out)
+
+    def test_the_opening_is_given_in_its_words(self):
+        whole = {"id": "n-1", "kind": "ask", "thread": [], "anchor": {"on": "paper", "level": 1}}
+        info = {}
+        text, nums = notes.prompt(self.doc, whole, "What do they study?", "en", context="lean", info=info)
+        self.assertIn("We study the pruning of big networks.", text)
+        self.assertIn(self.opening, info["given"])   # (cited, it is not asked for again)
+        n = next(k for k, u in nums.items() if u == self.opening)
+        self.assertEqual(notes.wanted({"answer": f"Pruning [[{n}]].", "need": []}, nums, self.doc, info["given"], info["secs"]), ([], []))
+        passages = text[text.index("Passages from elsewhere"):text.index("The question:")]
+        self.assertNotIn("We study the pruning", passages)   # (nor found again among the passages)
+
+    def test_full_has_a_ceiling(self):
+        n = {"id": "n-1", "kind": "ask", "thread": [], "anchor": {"on": "paper", "level": 1}}
+        with mock.patch.object(notes, "FULL_MOST", 10):
+            info = {}
+            notes.prompt(self.doc, n, "Why?", "en", context="full", info=info)
+            self.assertTrue(info["map"])
+            notes.prompt(self.doc, n, "Why?", "en", context="full", limit=10 ** 6, info=info)   # (the reader's own, more)
+            self.assertFalse(info["map"])
+
+
 class Setting(unittest.TestCase):
     def test_the_settings_choice(self):
         self.assertEqual(models.ask_context({}), ("auto", None))

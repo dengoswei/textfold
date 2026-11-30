@@ -178,7 +178,8 @@ def ask_spec(s=None, tools=False):
 def ask_context(s=None):
     """How much of a text a question is asked with, as the settings say (notes.CONTEXTS): "lean" (the fewest tokens: its
     map and the paragraphs the question needs), "auto" (in full when it is short; ask_full_tokens, a number of tokens of
-    the reader's own, says how short) or "full" (in full whenever the model takes it); and that number, or None."""
+    the reader's own, says how short) or "full" (in full whenever the model takes it, up to notes.FULL_MOST or that
+    number, if more); and that number, or None."""
     s = load_settings() if s is None else s
     mode = s.get("ask_context") if s.get("ask_context") in ("lean", "auto", "full") else "auto"
     n = s.get("ask_full_tokens")

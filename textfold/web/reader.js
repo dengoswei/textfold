@@ -475,7 +475,10 @@
 
   // ── skeleton ─────────────────────────────────────────────────────────
   function h(tag, cls, html) { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+  const decoded = (s) => { try { return decodeURIComponent(s); } catch { return s; } };   // (a malformed %-escape is taken as written)
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  // an address the document gave (its page, a Zotero item's url, its licence): a link only if it is http(s), else none
+  const webUrl = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '');
   const flipName = (n) => { const p = n.split(',').map((x) => x.trim()); return p.length === 2 ? `${p[1]} ${p[0]}` : n; };
   // a title the model translated keeps $...$: show the heading's own formula when it matches, else KaTeX
   function mathify(text, refHtml) {
@@ -514,7 +517,7 @@
     el.id = uid;
     const dot = h('span', 'dot'); dot.dataset.id = `dot:${uid}`;
     el.append(dot);
-    if (u.role === 'item' && u.marker) { const mk = h('span', labeled ? 'mk mk-labeled' : 'mk', u.marker); mk.dataset.id = `mk:${uid}`; el.append(mk); }
+    if (u.role === 'item' && u.marker) { const mk = h('span', labeled ? 'mk mk-labeled' : 'mk'); mk.textContent = u.marker; mk.dataset.id = `mk:${uid}`; el.append(mk); }   // (the marker is the document's plain text, never markup)
     el._tx = h(tag === 'li' || tag === 'figcaption' ? 'div' : 'p', 'tx');
     el.append(el._tx);
     unitEl.set(uid, el); spans.set(uid, new Map()); order.set(uid, order.size);
@@ -552,7 +555,7 @@
   function build() {
     const m = D.meta;
     const link = document.getElementById('arxiv-link');
-    if (m.abs_url) { link.href = m.abs_url; link.textContent = `${sourceName(m)} ↗`; }
+    if (webUrl(m.abs_url)) { link.href = webUrl(m.abs_url); link.textContent = `${sourceName(m)} ↗`; }
     else { link.removeAttribute('href'); link.textContent = sourceName(m); }
     docEl.append(paperHead);
     const chunksEl = h('div', 'chunks');
@@ -660,8 +663,8 @@
   const vsLink = (s) => {
     let head = s.split(FORMULA)[0].trim();
     if (head.length > 60) head = /[぀-ヿ㐀-鿿가-힯]/.test(head) ? head.slice(0, 60) : head.slice(0, 60).replace(/\s+\S*$/, '');
-    const page = String(D.meta.abs_url || '').split('#')[0];
-    return head.length >= 4 ? `${page}#:~:text=${encodeURIComponent(head).replace(/-/g, '%2D')}` : page;
+    const page = webUrl(D.meta.abs_url).split('#')[0];
+    return !page ? '' : head.length >= 4 ? `${page}#:~:text=${encodeURIComponent(head).replace(/-/g, '%2D')}` : page;
   };
   function renderVs() {
     paperHead.querySelector('.vs')?.remove();
@@ -694,7 +697,7 @@
       const ul = h('ul');
       for (const e of eg || []) {
         const li = h('li', null, esc(e.length > 160 ? `${e.slice(0, 160)}…` : e).replaceAll(FORMULA, `<i class="vs-f">${FORMULA}</i>`));
-        if (onPage && D.meta.abs_url) {
+        if (onPage && webUrl(D.meta.abs_url)) {
           const a = h('a', null, esc(t.vs_open)); a.href = vsLink(e); a.target = '_blank'; a.rel = 'noopener';
           li.append(' ', a);
         }
@@ -720,7 +723,7 @@
     // the reader's name for it in the library (m.name), if they gave one, over its own title in this language
     const trTitle = m.titles && m.titles[lang], below = m.name ? trTitle || m.title : trTitle ? m.title : '';
     paperHead.innerHTML = `<h1>${esc(m.name || trTitle || m.title)}</h1>${below ? `<div class="orig">${esc(below)}</div>` : ''}<div class="authors">${esc((m.authors || []).map(flipName).join(', '))}</div>` +
-      (m.license || m.snapshot ? `<div class="license">${[m.license ? `<a href="${esc(m.license)}" target="_blank" rel="noopener">${esc(licenseName(m.license, t))}</a>` : '',
+      (m.license || m.snapshot ? `<div class="license">${[m.license ? (webUrl(m.license) ? `<a href="${esc(webUrl(m.license))}" target="_blank" rel="noopener">${esc(licenseName(m.license, t))}</a>` : esc(licenseName(m.license, t))) : '',
         m.snapshot ? esc(t.snapshot.replace('{date}', longDate(m.snapshot))) : ''].filter(Boolean).join(' · ')}</div>` : '');
     [...paperHead.children].forEach((c) => { c.dataset.id = `ph:${c.className || c.tagName}`; });
     renderVs();
@@ -878,7 +881,15 @@
   }
 
   // ── FLIP ─────────────────────────────────────────────────────────────
-  let busy = false, queued = null;
+  // what was asked for during a timed change, each in its own slot (a later language does not drop an earlier level):
+  // the level, then the language, once it ends
+  let busy = false, queued = {};
+  function runQueued() {
+    const q = queued;
+    queued = {};
+    if (q.level) q.level();
+    if (q.lang) q.lang();   // (queued again if the level's change runs: setLang)
+  }
   let mapReady = false, mapShown = false;   // the Topic map drawn as a mind map (below): set up, and over the page now
 
   function visibleRect(el) {
@@ -1018,7 +1029,7 @@
     relayout();
     refreshStale();
     warmSoon();
-    if (queued) { const q = queued; queued = null; q(); }
+    runQueued();
   }
 
   function settle(anchor) {
@@ -1152,7 +1163,7 @@
     refreshStale();
     hydrateSoon();
     warmSoon();
-    if (queued) { const q = queued; queued = null; q(); }
+    runQueued();
   }
   function zoomBy(dz, point) {
     if (!selbar.hidden) hideSelbar();
@@ -1171,7 +1182,7 @@
     if (!selbar.hidden) hideSelbar();
     if (popNote) closeNote();
     L = Math.max(0, Math.min(4, Math.round(L)));
-    if (busy && !tr && !stage) { queued = () => setLevel(L, anchor); return; }
+    if (busy && !tr && !stage) { queued.level = () => setLevel(L, anchor); return; }
     if (stage) { aimLevel = L; holding = false; goal = L; kick(); return; }   // the stage plays on to L
     if (tr) { if (progress() > 0.5) { scrub(1); finish(); } else revert(); pos = goal = level; }
     if (L === level) {
@@ -1808,7 +1819,7 @@
   function setLang(l) {
     if (l === lang) return;
     if (!AVAIL.includes(l)) { if (window.DRApp) window.DRApp.generate(l, false); return; }
-    if (busy) { queued = () => setLang(l); return; }
+    if (busy) { queued.lang = () => setLang(l); return; }
     store.set('dr-lang', l);
     readerLang = l; ui = I18N.uiFor(l); store.set(UI_KEY, l);   // the interface goes with the text (in English when it has no words for it)
     if (D.app) history.replaceState(null, '', `?lang=${encodeURIComponent(l)}${location.hash}`);
@@ -1858,7 +1869,8 @@
       fr.title = a.title || a.textContent.trim();
       fr.loading = 'lazy';
       fr.referrerPolicy = 'no-referrer';
-      fr.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms');
+      // (in the app, which has no popup blocker, an embed opens no windows: the bar below opens its page)
+      fr.setAttribute('sandbox', `allow-scripts allow-same-origin${window.desktop ? '' : ' allow-popups allow-popups-to-escape-sandbox'} allow-forms`);
       fr.setAttribute('allow', 'fullscreen');
       fr.style.height = `${Math.max(160, Math.min(1400, +((a.className.match(/\bpf-h-(\d+)\b/) || [])[1] || 480)))}px`;
       const bar = h('div', 'embed-bar');
@@ -2080,7 +2092,7 @@
       const c = trigger.querySelector('.ltx_note_content');
       html = c ? `<div class="pk-note">${c.innerHTML}</div>` : '';
     } else {
-      el = trigger.matches('.lk') ? edgeTarget(trigger.dataset.tk, trigger.dataset.to) : resolve(decodeURIComponent(trigger.getAttribute('href').slice(1)));
+      el = trigger.matches('.lk') ? edgeTarget(trigger.dataset.tk, trigger.dataset.to) : resolve(decoded(trigger.getAttribute('href').slice(1)));
       html = peekHtml(el);
     }
     if (!html) return;
@@ -2606,10 +2618,11 @@
     const ph = npop.offsetHeight;
     npop.style.top = `${r.bottom + 8 + ph > innerHeight - 90 ? Math.max(8, r.top - ph - 8) : r.bottom + 8}px`;
   }
-  function closeNote() {
+  function closeNote(discard) {   // (discard: the note is being deleted, and nothing of it is saved again)
     if (!popNote) return;
+    clearTimeout(saveTimer);   // (a save on its way, even of words typed and taken back, goes now or not at all)
     const field = npop.querySelector('.np-text');
-    if (field && !popDraft && field.value !== (popNote.text || '')) { clearTimeout(saveTimer); saveNote({ ...popNote, text: field.value }); }
+    if (!discard && field && !popDraft && field.value !== (popNote.text || '')) saveNote({ ...popNote, text: field.value });
     popNote = null;
     if (npop.contains(document.activeElement)) document.activeElement.blur();   // the keys go back to the page
     npop.hidden = true;
@@ -2653,7 +2666,7 @@
       qe.classList.toggle('sh1', sh === 1); qe.classList.toggle('sh3', sh === 3);
       return;
     }
-    if (b.dataset.act === 'del') { closeNote(); deleteNote(n); }
+    if (b.dataset.act === 'del') { closeNote(true); deleteNote(n); }
     else if (b.dataset.act === 'ask') { closeNote(); openNote({ id: noteId(), kind: 'ask', anchor: n.anchor, text: '', thread: [] }, true); }
     else if (b.dataset.act === 'link') {
       navigator.clipboard.writeText(noteLink(n)).then(() => { b.textContent = T[ui].n_copied; }, () => {});
@@ -2691,7 +2704,12 @@
     go(unitBox(uid), from);
     if (level < 4 && !localLevel.has(uid)) setTimeout(() => { if (!busy && !localLevel.has(uid)) toggleUnit(uid); }, 480);
   }
-  addEventListener('scroll', () => { if (popNote) placePop(); }, { passive: true });
+  let popFollow = false;   // (once a frame, as the handle below: a scroll event is many a frame)
+  addEventListener('scroll', () => {
+    if (!popNote || popFollow) return;
+    popFollow = true;
+    requestAnimationFrame(() => { popFollow = false; placePop(); });
+  }, { passive: true });
   // typing into a note scrolled out of sight brings its passage back (and the note with it, on the scroll above):
   // the keys never go into a box no one sees, and scrolling away to read while writing stays possible
   npop.addEventListener('beforeinput', () => {
@@ -2750,7 +2768,7 @@
     const thread = turnsOf(n).filter((x, i) => i !== k && !x.pending);
     if (!thread.length) {
       deleteNote(n);
-      if (whole(n.anchor)) { chatNote = null; openChat(null); } else closeNote();
+      if (whole(n.anchor)) { chatNote = null; openChat(null); } else closeNote(true);
       return;
     }
     const note = { ...n, kind: 'ask', thread };
@@ -2805,12 +2823,12 @@
   // Start a fresh catalog lookup each time the reader opens the slash menu.
   const skillPickers = new WeakMap();
   const codexHere = () => D.app && window.DRApp?.askCodex?.();
+  // the skill a question goes with: only one picked from the menu, still at the question's head (a question that
+  // merely starts with "/word" is a question); the pick is spent with the question it went with
   function selectedSkill(field, question) {
-    if (!codexHere()) return null;
     const { skillName: name, skillPath: path } = field.dataset;
-    if (name && (question === '/' + name || question.startsWith('/' + name + ' '))) return { name, path };
-    const match = /^\/([^\s/]+)(?:\s|$)/u.exec(question);
-    return match ? { name: match[1] } : null;
+    delete field.dataset.skillName; delete field.dataset.skillPath;
+    return codexHere() && name && (question === '/' + name || question.startsWith('/' + name + ' ')) ? { name, path } : null;
   }
   function closeSkillMenu(field) {
     const state = skillPickers.get(field);
@@ -2825,10 +2843,15 @@
       field.dataset.skillName = previous.dataset.skillName;
       field.dataset.skillPath = previous.dataset.skillPath;
     }
-    if (skillPickers.has(previous)) {
-      closeSkillMenu(previous);
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+    // (the menu and its rows, loaded or on their way, go to the field drawn again: no second lookup)
+    const state = skillPickers.get(previous);
+    if (!state) return;
+    skillPickers.delete(previous);
+    if (!codexHere() || !/^\/[^\s/]*$/u.test(field.value.trimStart())) { state.controller.abort(); return; }   // (sent meanwhile)
+    skillPickers.set(field, state);
+    state.field = field;
+    field.closest('.np-compose').after(state.menu);
+    if (state.rows) renderSkills(field, state);
   }
   function chooseSkill(field, skill) {
     field.dataset.skillName = skill.name;
@@ -2843,7 +2866,7 @@
     state.matches = rows;
     state.index = 0;
     state.menu.replaceChildren();
-    if (!rows.length) state.menu.textContent = ui.startsWith('zh') ? '没有匹配的技能' : 'No matching skills';
+    if (!rows.length) state.menu.textContent = T[ui].n_skills_none;
     for (const skill of rows) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -2871,21 +2894,19 @@
       closeSkillMenu(field);
       const menu = document.createElement('div');
       menu.className = 'np-skills';
-      menu.textContent = ui.startsWith('zh') ? '读取技能…' : 'Loading skills…';
+      menu.textContent = T[ui].n_skills_loading;
       field.closest('.np-compose').after(menu);
-      state = { menu, controller: new AbortController() };
+      state = { menu, field, controller: new AbortController() };
       skillPickers.set(field, state);
       try {
-        const response = await fetch('/api/ask/skills', { cache: 'no-store', signal: state.controller.signal });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || response.statusText);
-        if (skillPickers.get(field) !== state || !field.isConnected) return;
+        const data = await post('/api/ask/skills', {}, state.controller.signal);
+        if (skillPickers.get(state.field) !== state || !state.field.isConnected) return;
         state.rows = data.skills;
-        renderSkills(field, state);
+        renderSkills(state.field, state);
       } catch (err) {
         if (err.name !== 'AbortError') { state.error = true; menu.textContent = err.message; }
       }
-      if (box === npop && field.isConnected) { placePop(); menu.scrollIntoView({ block: 'nearest' }); }
+      if (box === npop && state.field.isConnected) { placePop(); menu.scrollIntoView({ block: 'nearest' }); }
     });
     box.addEventListener('keydown', (event) => {
       const field = event.target, state = skillPickers.get(field);
@@ -3013,7 +3034,7 @@
   }
   function openFromHash() {
     const m = /[#&]n=([\w-]+)/.exec(location.hash), n = m && notes.find((x) => x.id === m[1]);
-    const arg = (k) => { const x = new RegExp(`[#&]${k}=([^&]+)`).exec(location.hash); return x ? decodeURIComponent(x[1]) : null; };
+    const arg = (k) => { const x = new RegExp(`[#&]${k}=([^&]+)`).exec(location.hash); return x ? decoded(x[1]) : null; };
     let u = n ? n.anchor.unit : arg('u'), s = !n && !u ? arg('s') : null, lost = false;
     if (u && !n && !unitEl.has(u) && unitEl.has(ALIAS[u])) u = ALIAS[u];
     if (u && !n && !unitEl.has(u)) { s = (GONE.units[u] || {}).section || arg('s'); u = null; lost = true; }
@@ -3502,7 +3523,7 @@
     if (n && e.target.closest('.nl-del')) {
       if (nmSure !== n.id) { nmSure = n.id; renderNotesMenu(); return; }
       nmSure = null;
-      if (popNote && popNote.id === n.id) closeNote();
+      if (popNote && popNote.id === n.id) closeNote(true);
       deleteNote(n);
       if (notes.some((x) => shown(x.anchor))) renderNotesMenu(); else nmenu.hidden = true;
       return;
@@ -3701,7 +3722,7 @@
     }
     const pr = h('div', 'printout');
     pr.innerHTML = `<header><h1>${esc(m.title)}</h1><p>${esc((m.authors || []).map(flipName).join(', '))}</p>` +
-      `<p>${m.abs_url ? `<a href="${esc(m.abs_url)}">${esc(sourceName(m))}</a>` : esc(sourceName(m))} · ${esc(t.n_notes)} · ${new Date().toISOString().slice(0, 10)}</p></header>${body}` +
+      `<p>${webUrl(m.abs_url) ? `<a href="${esc(webUrl(m.abs_url))}">${esc(sourceName(m))}</a>` : esc(sourceName(m))} · ${esc(t.n_notes)} · ${new Date().toISOString().slice(0, 10)}</p></header>${body}` +
       `<footer class="pf-mark">${LOGO}<span>Made with ${BRAND}</span><a href="${REPO}">${REPO.replace('https://', '')}</a></footer>`;
     texify(pr);
     document.body.append(pr);
@@ -3870,8 +3891,8 @@
         said.map((x) => `<div class="qa"><p class="q">${esc(x.q)}</p><div class="a">${mdLite(answerText(x.a))}</div></div>`).join('') +
         (said.length ? `<p class="at">${esc(whole(a) ? t.n_whole : askedAt(a))}${said[said.length - 1].model ? ` · ${esc(said[said.length - 1].model)}` : ''}</p>` : '') + '</article>';
     }
-    const src = m.abs_url ? `<a href="${esc(m.abs_url)}">${esc(sourceName(m))}</a>` : esc(sourceName(m));
-    const lic = m.license ? ` · <a href="${esc(m.license)}">${esc(licenseName(m.license, t))}</a>` : '';
+    const src = webUrl(m.abs_url) ? `<a href="${esc(webUrl(m.abs_url))}">${esc(sourceName(m))}</a>` : esc(sourceName(m));
+    const lic = m.license ? ` · ${webUrl(m.license) ? `<a href="${esc(webUrl(m.license))}">${esc(licenseName(m.license, t))}</a>` : esc(licenseName(m.license, t))}` : '';
     return `<!doctype html>
 <html lang="${esc(I18N.htmlLang(ui))}">
 <head>
@@ -4145,6 +4166,7 @@ math { font-size: 1.05em; }
   // none to show: where to open it, and a place to drop it once downloaded
   function offerPdf(msg, open) {
     const t = T[ui];
+    open = webUrl(open);
     msg.replaceChildren(h('p', null, esc(open ? t.pdf_none : t.pdf_error)));
     if (open) {
       const a = h('a', null, `${esc(t.pdf_open)} ↗`);
@@ -5253,7 +5275,7 @@ math { font-size: 1.05em; }
     if (lk) { e.preventDefault(); hidePeek(); go(edgeTarget(lk.dataset.tk, lk.dataset.to), lk.closest('.u')); return; }
     const a = e.target.closest('a[href^="#"]');
     if (a) {
-      const id = decodeURIComponent(a.getAttribute('href').slice(1));
+      const id = decoded(a.getAttribute('href').slice(1));
       e.preventDefault();
       if (id.startsWith('bib')) { showPeek(a); return; }       // a citation: show the reference, stay here
       hidePeek();
@@ -5311,7 +5333,7 @@ math { font-size: 1.05em; }
   if (wasAt && !unitEl.has(wasAt.u)) wasAt = null;
   if (wasAt && typeof wasAt.l === 'number' && wasAt.l >= 0 && wasAt.l <= 4) level = wasAt.l;
   if (start) {
-    const want = decodeURIComponent(start[1]).toLowerCase();
+    const want = decoded(start[1]).toLowerCase();
     const L = I18N.CODES.map((c) => T[c].levels.findIndex((n) => n.toLowerCase() === want)).find((i) => i >= 0);
     if (L !== undefined) level = L;
   }

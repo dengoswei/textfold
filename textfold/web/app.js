@@ -84,7 +84,7 @@
   }
   let papers = BOOT.papers || [];
   // a job started elsewhere on the page (a record being written, notes.js): the sidebar shows it at once
-  document.addEventListener('tf-jobs', () => { api('/api/jobs').then((j) => { jobs = j; renderSidebar(); startPolling(); }).catch(() => {}); });
+  document.addEventListener('tf-jobs', () => { api('/api/jobs').then((j) => { jobs = j; jobsSeq++; renderSidebar(); startPolling(); }).catch(() => {}); });
   // a document of the library to be named (notes.js: one just made), in the sidebar, as its menu's Rename does
   document.addEventListener('tf-rename', (e) => { const pid = e.detail && e.detail.paper; if (!pid) return; setCollapsed(false); if (folders.of[pid]) folded.delete(folders.of[pid]); editDocName(pid); });
   // a document made elsewhere on the page (the notes page's records, notes.js): the library again, the new one shown
@@ -274,7 +274,7 @@
   async function stopJob(id) {
     try {
       const j = await api('/api/jobs/stop', { id });
-      jobs = [...jobs.filter((x) => x.id !== id), j];
+      jobs = [...jobs.filter((x) => x.id !== id), j]; jobsSeq++;
       const cb = watchers.get(id);
       if (cb) cb(j);
     } catch { /* finished meanwhile */ }
@@ -765,12 +765,17 @@
 
   // ── jobs ─────────────────────────────────────────────────────────────
   const watchers = new Map();   // job id -> callback(job)
-  let polling = null;
+  // (polling: the next poll's timer, or true while one is asked: one chain only. jobsSeq: a job watched meanwhile
+  // makes the answer under way older than the list, and it is dropped)
+  let polling = null, jobsSeq = 0;
   async function poll() {
-    polling = null;
+    polling = true;
+    const seq = jobsSeq;
+    let old = false;
     try {
-      const before = new Map(jobs.map((j) => [j.id, j.status]));
-      jobs = await api('/api/jobs');
+      const before = new Map(jobs.map((j) => [j.id, j.status])), got = await api('/api/jobs');
+      if (seq !== jobsSeq) throw (old = true);
+      jobs = got;
       let finished = false;
       for (const j of jobs) {
         const cb = watchers.get(j.id);
@@ -784,13 +789,14 @@
         }
       }
       if (menu) stale = true; else renderSidebar();   // (a menu stays open while a job goes on)
-    } catch { /* the server restarted; try again */ }
-    if (jobs.some(live) || watchers.size) polling = setTimeout(poll, 1200);
+    } catch { /* the server restarted, or the answer was old; try again */ }
+    polling = null;
+    if (old || jobs.some(live) || watchers.size) polling = setTimeout(poll, old ? 400 : 1200);
   }
   function startPolling() { if (!polling) polling = setTimeout(poll, 400); }
   function watch(job, onUpdate) {
     watchers.set(job.id, (j) => { onUpdate(j); if (!live(j)) watchers.delete(j.id); });
-    jobs = [...jobs.filter((j) => j.id !== job.id), job];
+    jobs = [...jobs.filter((j) => j.id !== job.id), job]; jobsSeq++;
     renderSidebar(); onUpdate(job); startPolling();
     return job;
   }
@@ -1962,6 +1968,10 @@
       return `<div class="st-models">` +
         `<label for="st-gen">${esc(t.st_gen)}</label><select name="model" id="st-gen" class="st-model wide">${opts(data.selected)}</select>${testBtn('gen')}` +
         `<label for="st-ask">${esc(t.st_ask)}</label><select id="st-ask" class="st-askmodel${effort ? '' : ' wide'}"><option value="">${esc(t.st_same)}</option>${opts(data.askModel)}</select>${effort}${testBtn('ask')}` +
+        // how much of the text a question is asked with: the fewest tokens (its map, and the paragraphs it needs), in full
+        // when it is short, or in full always (notes.CONTEXTS)
+        `<label for="st-askctx">${esc(t.st_ctx)}</label><select id="st-askctx" class="st-askctx span3">${['lean', 'auto', 'full'].map((c) =>
+          `<option value="${c}"${c === (data.askContext || 'auto') ? ' selected' : ''}>${esc(t[`ctx_${c}`])}</option>`).join('')}</select>` +
         `</div>${failed}`;
     }
 
@@ -2221,7 +2231,8 @@
       q('.st-ui').onchange = (e) => { setReaderLang(e.target.value); render(); };
       const sel = q('.st-model');
       if (sel) sel.onchange = async () => { delete tests.gen; if (!data.askModel) delete tests.ask; update(await api('/api/models/select', { model: sel.value })); };
-      const askSel = q('.st-askmodel'), effSel = q('.st-effort');
+      const askSel = q('.st-askmodel'), effSel = q('.st-effort'), ctxSel = q('.st-askctx');
+      if (ctxSel) ctxSel.onchange = async () => update(await api('/api/models/select', { task: 'ask', context: ctxSel.value }));
       if (askSel) askSel.onchange = async () => { delete tests.ask; update(await api('/api/models/select', { task: 'ask', model: askSel.value || null, effort: null })); };
       if (effSel) effSel.onchange = async () => { delete tests.ask; update(await api('/api/models/select', { task: 'ask', model: data.askModel || null, effort: effSel.value || null })); };
       dlg.querySelectorAll('.st-testbtn').forEach((tb) => {

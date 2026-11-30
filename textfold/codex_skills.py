@@ -5,6 +5,7 @@ import queue
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 from . import agents
 
@@ -21,9 +22,11 @@ def connection(spec, timeout):
         raise ValueError("Select a Codex Ask model to use a skill.")
     if not cmd:
         raise RuntimeError("Codex was not found.")
-    with agents.scratch() as cwd:
-        proc = subprocess.Popen([*cmd, "app-server"], cwd=cwd, env=agents.child_env(),
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    # (its stderr to a file, as run_codex's: Codex can panic writing to a full pipe; read by a handle of its own, so
+    # what it says when it fails is in the error)
+    with agents.scratch() as cwd, agents.scratch() as logs, open(Path(logs) / "stderr.txt", "wb") as err:
+        proc = subprocess.Popen([*cmd, *agents.CODEX_LEAN, "app-server"], cwd=cwd, env=agents.child_env(),
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                 encoding="utf-8", errors="replace", start_new_session=not agents.WIN)
         lines = queue.Queue()
 
@@ -34,13 +37,23 @@ def connection(spec, timeout):
             finally:
                 lines.put(None)
 
+        def said(text):
+            try:
+                tail = " ".join((Path(logs) / "stderr.txt").read_text(encoding="utf-8", errors="replace").split())[-300:]
+            except OSError:
+                tail = ""
+            return RuntimeError(f"{text}: {tail}" if tail else f"{text}.")
+
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         deadline = time.monotonic() + timeout
 
         def send(message):
-            proc.stdin.write(json.dumps(message) + "\n")
-            proc.stdin.flush()
+            try:
+                proc.stdin.write(json.dumps(message) + "\n")
+                proc.stdin.flush()
+            except OSError:   # (it has ended: what it said is the reason)
+                raise said("Codex closed the skill connection") from None
 
         def receive():
             while time.monotonic() < deadline:
@@ -49,13 +62,20 @@ def connection(spec, timeout):
                 except queue.Empty:
                     continue
                 if line is None:
-                    raise RuntimeError("Codex closed the skill connection.")
-                message = json.loads(line)
+                    if proc.poll() is None:   # (a moment for its last words to reach the file)
+                        time.sleep(.2)
+                    raise said("Codex closed the skill connection")
+                try:
+                    message = json.loads(line)
+                except ValueError:   # (a line of its own that is not the protocol's: a warning, a log line)
+                    continue
+                if not isinstance(message, dict):
+                    continue
                 if "method" in message and "id" in message:
                     send({"id": message["id"], "error": {"code": -32601, "message": "Unsupported by TextFold Ask"}})
                     continue
                 return message
-            raise RuntimeError("Codex skill request timed out.")
+            raise said("Codex skill request timed out")
 
         def request(number, method, params):
             send({"id": number, "method": method, "params": params})
@@ -63,15 +83,18 @@ def connection(spec, timeout):
                 reply = receive()
                 if reply.get("id") == number:
                     if "error" in reply:
-                        raise RuntimeError(reply["error"]["message"])
-                    return reply["result"]
+                        raise RuntimeError(str((reply["error"] or {}).get("message") or reply["error"]))
+                    return reply.get("result") or {}
 
         try:
             request(1, "initialize", {"clientInfo": {"name": "textfold", "version": "1"}})
             send({"method": "initialized"})
             yield cwd, request, receive
         finally:
-            proc.stdin.close()
+            try:   # (a pipe it already closed: its tree is ended all the same)
+                proc.stdin.close()
+            except OSError:
+                pass
             proc.stdin = None
             try:
                 proc.wait(timeout=1)
@@ -82,9 +105,10 @@ def connection(spec, timeout):
 
 
 def catalog(request, cwd):
-    data = request(2, "skills/list", {"cwds": [cwd], "forceReload": True})["data"]
-    return [{k: skill[k] for k in ("name", "description", "path")}
-            for entry in data for skill in entry["skills"] if skill["enabled"]]
+    data = request(2, "skills/list", {"cwds": [cwd], "forceReload": True}).get("data") or []
+    return [{k: skill.get(k) for k in ("name", "description", "path")}
+            for entry in data if isinstance(entry, dict) for skill in entry.get("skills") or []
+            if isinstance(skill, dict) and skill.get("enabled") and skill.get("name")]
 
 
 def list_enabled(spec):
@@ -106,21 +130,31 @@ def answer(spec, prompt, schema, system, timeout):
         params = {"threadId": thread, "outputSchema": agents._strict(schema), "input": [
             {"type": "text", "text": "$" + skill["name"] + "\n" + prompt},
             {"type": "skill", "name": skill["name"], "path": skill["path"]}]}
-        if spec.get("effort"):
-            params["effort"] = "low" if spec["effort"] == "off" else spec["effort"]
-        turn = request(4, "turn/start", params)["turn"]["id"]
-        answer_text = ""
-        while True:
-            event = receive()
-            data = event.get("params", {})
-            if data.get("threadId") != thread:
-                continue
-            if event.get("method") == "item/completed" and data.get("turnId") == turn:
-                item = data["item"]
-                if item["type"] == "agentMessage" and item.get("phase") != "commentary":
-                    answer_text = item["text"]
-            if event.get("method") == "turn/completed" and data["turn"]["id"] == turn:
-                final = data["turn"]
-                if final["status"] != "completed":
-                    raise RuntimeError((final.get("error") or {}).get("message") or final["status"])
-                return agents.parse_json(answer_text, schema)
+        # off is "none", as run_codex has it; a model that refuses "none" runs at "low"
+        levels = ["none", "low"] if spec.get("effort") == "off" else [spec.get("effort")]
+        for n, level in enumerate(levels):
+            try:
+                return _turn(request, receive, thread, {**params, **({"effort": level} if level else {})}, 4 + n, schema)
+            except RuntimeError as e:
+                from .llm import level_refused
+                if n + 1 == len(levels) or not level_refused(e):
+                    raise
+
+
+def _turn(request, receive, thread, params, number, schema):
+    turn = request(number, "turn/start", params)["turn"]["id"]
+    answer_text = ""
+    while True:
+        event = receive()
+        data = event.get("params") or {}
+        if not isinstance(data, dict) or data.get("threadId") != thread:
+            continue
+        if event.get("method") == "item/completed" and data.get("turnId") == turn:
+            item = data.get("item") or {}
+            if item.get("type") == "agentMessage" and item.get("phase") != "commentary":
+                answer_text = item.get("text") or ""
+        if event.get("method") == "turn/completed" and (data.get("turn") or {}).get("id") == turn:
+            final = data["turn"]
+            if final.get("status") != "completed":
+                raise RuntimeError((final.get("error") or {}).get("message") or final.get("status") or "the turn failed")
+            return agents.parse_json(answer_text, schema)

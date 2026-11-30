@@ -273,16 +273,14 @@ def run(args, *, stop=None, timeout=None, input=None, done=None, **kw):
     """subprocess.run for an agent's call, which the reader's Stop ends at once: stop (a threading.Event; else the one
     this thread's calls are made under, llm.stoppable) set while it runs ends the call's whole process tree (an agent
     starts its own: node, a sandbox) and raises llm.Stopped. What that call had written is lost; the calls already
-    answered stay in the cache. With no stop at all, subprocess.run as it is. (After #70, Shuhao Li's: the input from
+    answered stay in the cache. With no stop at all, the same: a timeout then ends the tree too, where subprocess.run
+    ended the child alone (npm's Codex left its own program running) and on Windows could wait past it. (After #70, Shuhao Li's: the input from
     a file and the process watched, the tree its own process group; on Windows taskkill /T, as the desktop app ends
     the server.) done: asked as it runs (its output in a file, which done reads); once the answer is in, the call ends
     there, its tree with it, and returns as if it had ended: an agent that goes on with work of its own once it has
     answered (Antigravity names the conversation)."""
     from .llm import Stopped, stop_now
-    stop = stop or stop_now()
-    if stop is None and done is None:
-        return subprocess.run(args, input=input, timeout=timeout, **kw)
-    stop = stop or threading.Event()
+    stop = stop or stop_now() or threading.Event()
     if stop.is_set():
         raise Stopped()
     if kw.pop("capture_output", False):
@@ -311,18 +309,26 @@ def run(args, *, stop=None, timeout=None, input=None, done=None, **kw):
             raise
 
 
-def _end_tree(p):
-    if p.poll() is None:
-        if WIN:
+def kill_tree(p, sig=9):
+    """The process tree p started (in a session of its own, start_new_session) sent sig: SIGKILL by default; on Windows
+    taskkill /T, whatever sig. Its pipes are left to its reader. The group is signalled also once p itself has ended:
+    what it started may still be running."""
+    if WIN:
+        if p.poll() is None:
             subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        else:
-            try:
-                os.killpg(p.pid, 9)   # (SIGKILL: the group start_new_session made, its id the process's own)
-            except (ProcessLookupError, PermissionError):
-                pass
-        if p.poll() is None:
-            p.kill()
+    else:
+        try:
+            os.killpg(p.pid, sig)   # (the group start_new_session made, its id the process's own)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if sig == 9 and p.poll() is None:
+        p.kill()
+
+
+def _end_tree(p):
+    if p.poll() is None:
+        kill_tree(p)
     try:
         p.communicate(timeout=5)   # (reaped, its pipes closed)
     except subprocess.TimeoutExpired:

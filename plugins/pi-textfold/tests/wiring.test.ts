@@ -577,6 +577,50 @@ describe("keys you teach once, for any keyboard", () => {
 		process.env.TEXTFOLD_PI_KEYS_FILE = "";
 	});
 
+	test("/fold calibrate whose keys cannot be saved says so and still closes", async () => {
+		const dir = `/tmp/textfold-wiring-unwritable-${process.pid}`;
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(`${dir}/a-file`, "");
+		process.env.TEXTFOLD_PI_KEYS_FILE = `${dir}/a-file/keys.json`; // (under a file: unwritable even as root)
+		const textfold = await load();
+		const mk = makePi();
+		textfold(mk.pi);
+		const running = mk.runCommand("fold", "calibrate");
+		const comp = mk.customCaptures[0]({}, {}, {}, () => mk.closeCustom()) as unknown as TeachComponent;
+		expect(() => {
+			for (const k of ["\x1b&", "2", "3", "4", "5"]) comp.handleInput(k);
+		}).not.toThrow();
+		await running; // (done() was called: the overlay closed)
+		expect(mk.notifications.join(" ")).toContain("Could not save your keys");
+		expect((mk.ctx as unknown as { reloads: number }).reloads).toBe(0);
+		process.env.TEXTFOLD_PI_KEYS_FILE = "";
+	});
+
+	test("a key taught away by a second calibration no longer folds to its old level", async () => {
+		const dir = `/tmp/textfold-wiring-reteach-${process.pid}`;
+		mkdirSync(dir, { recursive: true });
+		process.env.TEXTFOLD_PI_KEYS_FILE = `${dir}/keys.json`;
+		const textfold = await load();
+		const mk = makePi();
+		textfold(mk.pi);
+		const teach = async (presses: string[]) => {
+			const running = mk.runCommand("fold", "calibrate");
+			const comp = mk.customCaptures[mk.customCaptures.length - 1]({}, {}, {}, () => mk.closeCustom()) as unknown as TeachComponent;
+			for (const k of presses) comp.handleInput(k);
+			await running;
+		};
+		await teach(["\x1b&", "2", "3", "4", "5"]);
+		await teach(["1", "2", "3", "4", "\x1b&"]); // (alt+& now folds to level 5, alt+1 to level 1 again)
+		expect(mk.calls.filter((c) => c === "shortcut:alt+&")).toHaveLength(1); // (registered once)
+		await mk.press("alt+3");
+		const before = mk.entries.length;
+		await mk.press("alt+&");
+		expect(mk.entries.slice(before)).toEqual([{ type: ENTRY_TYPE, payload: { level: 5 } }]);
+		await mk.press("alt+1");
+		expect(mk.entries.slice(before + 1)).toEqual([{ type: ENTRY_TYPE, payload: { level: 1 } }]);
+		process.env.TEXTFOLD_PI_KEYS_FILE = "";
+	});
+
 	test("/fold keys says what is bound", async () => {
 		process.env.TEXTFOLD_PI_KEYS_FILE = "/tmp/textfold-wiring-test-keys.json"; // written above
 		const textfold = await load();

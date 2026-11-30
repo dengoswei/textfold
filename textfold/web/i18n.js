@@ -651,6 +651,23 @@ window.DR_I18N = (() => {
       ['स्वचालित', 'बंद', 'न्यूनतम', 'कम', 'मध्यम', 'ऊँचा', 'बहुत ऊँचा', 'अधिकतम', 'अल्ट्रा']]),
   };
   for (const [code, words] of Object.entries(M)) Object.assign(S[code], words);
+  // how much of the text a question is asked with (Settings › Models, under Answering questions): notes.CONTEXTS
+  const ctx = (w) => ({ st_ctx: w[0], ctx_lean: w[1], ctx_auto: w[2], ctx_full: w[3] });
+  const CX = {
+    en: ctx(['Context for questions', 'Fewest tokens: its outline, and the passages a question needs', 'Automatic: a short text in full, a long one by its outline', 'The whole text, unless it is very long']),
+    zh: ctx(['提问时提供的上下文', '最省 token：大纲，加上问题需要的段落', '自动：短文给全文，长文给大纲', '全文：除非特别长，都给全文']),
+    'zh-Hant': ctx(['提問時提供的上下文', '最省 token：大綱，加上問題需要的段落', '自動：短文給全文，長文給大綱', '全文：除非特別長，都給全文']),
+    ja: ctx(['質問に渡す文脈', 'トークン最小：アウトラインと、質問に必要な段落', '自動：短い文書は全文、長い文書はアウトライン', '全文：極端に長くない限り全文']),
+    ko: ctx(['질문에 주는 맥락', '토큰 최소: 개요와 질문에 필요한 단락', '자동: 짧은 글은 전문, 긴 글은 개요', '전문: 아주 길지 않으면 항상 전문']),
+    es: ctx(['Contexto de las preguntas', 'Menos tokens: su esquema y los pasajes que la pregunta necesita', 'Automático: un texto corto entero, uno largo por su esquema', 'El texto entero, salvo que sea muy largo']),
+    fr: ctx(['Contexte des questions', 'Le moins de jetons : son plan et les passages dont la question a besoin', 'Automatique : un texte court en entier, un long par son plan', 'Le texte entier, sauf s’il est très long']),
+    de: ctx(['Kontext für Fragen', 'Wenigste Tokens: die Gliederung und die Absätze, die die Frage braucht', 'Automatisch: ein kurzer Text ganz, ein langer über seine Gliederung', 'Der ganze Text, außer er ist sehr lang']),
+    pt: ctx(['Contexto das perguntas', 'Menos tokens: o esboço e os trechos de que a pergunta precisa', 'Automático: um texto curto inteiro, um longo pelo esboço', 'O texto inteiro, a menos que seja muito longo']),
+    it: ctx(['Contesto delle domande', 'Meno token: lo schema e i passaggi che servono alla domanda', 'Automatico: un testo breve intero, uno lungo dal suo schema', 'Il testo intero, salvo che sia molto lungo']),
+    ru: ctx(['Контекст для вопросов', 'Меньше всего токенов: план текста и нужные вопросу абзацы', 'Автоматически: короткий текст целиком, длинный — по плану', 'Весь текст, если он не слишком длинный']),
+    hi: ctx(['सवालों के लिए संदर्भ', 'सबसे कम टोकन: रूपरेखा और सवाल के लिए ज़रूरी अंश', 'स्वचालित: छोटा पाठ पूरा, लंबा पाठ रूपरेखा से', 'पूरा पाठ, जब तक वह बहुत लंबा न हो']),
+  };
+  for (const [code, words] of Object.entries(CX)) Object.assign(S[code], words);
   // several files at once (app.js, addFiles): the upload under way, what came of them, why one was not taken
   const fls = (w) => ({ fl_adding: w[0], fl_added: w[1], fl_queue: w[2], fl_engine: w[3], fl_skipped: w[4], fl_no_model: w[5], fl_read: w[6] });
   const FL = {
@@ -977,6 +994,13 @@ window.DR_I18N = (() => {
     hi: { n_tools: "वेब पर खोजें", n_tools_tip: "एजेंट को वेब पर खोजकर और पेज खोलकर जवाब देने दें", n_tools_on: "वेब पर खोज चालू: एजेंट अपने टूल से वेब पर खोजकर और पेज खोलकर जवाब देता है।" },
   };
   for (const [code, words] of Object.entries(TOOLS)) Object.assign(S[code], words);
+  // the Codex skills a question can start with, "/" in the field (reader.js renderSkills); English where none here
+  const SKILLS = {
+    en: { n_skills_loading: "Loading skills…", n_skills_none: "No matching skills" },
+    zh: { n_skills_loading: "读取技能…", n_skills_none: "没有匹配的技能" },
+    "zh-Hant": { n_skills_loading: "讀取技能…", n_skills_none: "沒有符合的技能" },
+  };
+  for (const [code, words] of Object.entries(SKILLS)) Object.assign(S[code], words);
   // the notes page (notes.js): every note of the library, by day and by text, some picked to be summarized
   const NB = {
     en: {"pp_fit": "Fit the width", "nb_title": "Notes", "nb_search": "Search your notes, their passages and your questions", "nb_f_all": "All", "nb_f_hl": "Highlights", "nb_f_note": "Notes", "nb_f_ask": "Questions", "nb_f_new": "Not in a record", "nb_list": "List", "nb_cal": "Calendar", "nb_zoom_out": "Zoom out", "nb_zoom_in": "Zoom in", "nb_pick": "Pick this note", "nb_pick_doc": "Pick these notes", "nb_pick_all": "Pick all the notes below", "nb_there": "Open there", "nb_open": "Open the text", "nb_used": "In {t}", "nb_ctx": "The paragraph around it", "nb_loading": "Reading the text…", "nb_gone": "This passage is no longer in the text: open it there to see where it was.", "nb_whole": "On the whole text", "nb_written": "the model’s words, at {lvl}", "nb_failed": "It could not be made: {e}", "nb_deleted": "{n} deleted", "nb_undo": "Undo", "nb_empty": "No notes yet. The highlights, notes and questions you make in the reader all come here.", "nb_none": "No note matches.", "nb_month_pick": "Pick the whole month", "nb_clear_days": "Clear the days picked", "nb_f_new_tip": "Notes no record has used yet", "nb_today_btn": "Today", "nb_today_tip": "Pick today", "nb_unpick": "Take out", "nb_obsidian": "To Obsidian", "nb_saved": "Saved: {name}", "nb_scope_all": "All notes", "nb_scope_picked": "Picked", "nb_clear_picked": "Clear what is picked", "nb_delete_note": "Delete this note", "nb_ask_ph": "Ask these notes anything", "nb_ask_go": "Ask", "nb_ask_tip": "Made a document of the library, in Reading records: a model answers from these notes, naming the notes it rests on", "nb_close": "Close", "nb_no_model_ask": "A question needs a model, and none is connected. A recap, text by text, does not: it lists the notes by text.", "nb_writing": "Writing “{q}”. It shows in the sidebar once written: go on meanwhile.", "nb_made": "Made: {t}", "nb_open_made": "Open", "nb_rename": "Rename", "nb_raw": "Export the notes as they are", "nb_ask_ph2": "Ask these notes anything, say: how do these texts connect?", "nb_tpl_name": "Name it", "nb_tpl_prompt": "What to write, e.g. three bullets for a colleague new to the field", "nb_tpl_note": "Whatever you ask for, every sentence names the note or passage it rests on, what the model adds is said to be its own, and the length is kept short.", "nb_tpl_delete": "Delete", "nb_tpl_cancel": "Cancel", "nb_tpl_save": "Save", "nb_tpl_edit": "Change this template", "nb_tpl_add": "+ Your own way", "nb_raw_tip": "The notes picked, unchanged, as Markdown for Obsidian: no model", "nb_stage_write": "Writing…", "nb_stopped_made": "Stopped: nothing was kept.", "sb_notes": "Notes", "sb_summary": "Made {when}", "g_summaries": "Reading records", "nb_tpl_lead": "Summarize as", "nb_tip_recap": "What each text says and what caught your eye, then what you seem drawn to lately", "nb_tip_themes": "Not text by text: the notes gathered into two to four themes", "nb_tip_related": "One or two paragraphs for the related work of a paper, every sentence sourced", "nb_tpl_add_tip": "Say how you want it summarized, keep it as your own template, and use it with one click"},

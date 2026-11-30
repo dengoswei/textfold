@@ -10,6 +10,8 @@
 # desktop/build/icon.icon on macOS 26 (icon.yml), the one system whose actool can draw it.
 # The release also carries what the installed apps update from (desktop/main.js): latest.yml for Windows, one
 # latest-mac.yml for both Macs (desktop/scripts/latest-mac.py), and each file's blockmap, for a download of what changed.
+# The token writes to the repository (its releases) only in the jobs that make the release: the builds, which run
+# npm's packages, can only read, and hand what they made to the last job as artifacts, which uploads them.
 name: desktop
 on:
   push:
@@ -22,13 +24,17 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the draft release
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: One version, in the code, the app and the tag
         run: |
           code=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' textfold/__init__.py)
@@ -65,6 +71,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -109,31 +117,23 @@ jobs:
             desktop/out/*.blockmap
             desktop/out/latest*.yml
           if-no-files-found: error
-      - name: Into the draft release
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        run: |
-          shopt -s nullglob
-          files=(desktop/out/*.dmg desktop/out/*.zip desktop/out/*.exe desktop/out/*.blockmap)
-          [ -f desktop/out/latest.yml ] && files+=(desktop/out/latest.yml)   # (a Mac's latest-mac.yml waits for the other's, below)
-          gh release upload "$TAG" "${files[@]}" -R "$REPO" --clobber
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
 
   publish:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the release: every system's app put in it, then published
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: textfold-mac-*
-          path: macs
+          pattern: textfold-*
+          path: apps
       - name: One update file for both Macs
         run: |
-          python3 desktop/scripts/latest-mac.py macs/textfold-mac-arm64/latest-mac.yml macs/textfold-mac-x64/latest-mac.yml > latest-mac.yml
+          python3 desktop/scripts/latest-mac.py apps/textfold-mac-arm64/latest-mac.yml apps/textfold-mac-x64/latest-mac.yml > latest-mac.yml
           cat latest-mac.yml
       - uses: actions/upload-artifact@v4
         with:
@@ -142,6 +142,10 @@ jobs:
       - name: The release, once every system's app is in it
         if: startsWith(github.ref, 'refs/tags/')
         run: |
+          shopt -s nullglob
+          files=(apps/textfold-*/*.dmg apps/textfold-*/*.zip apps/textfold-*/*.exe apps/textfold-*/*.blockmap)
+          [ -f apps/textfold-win-x64/latest.yml ] && files+=(apps/textfold-win-x64/latest.yml)
+          gh release upload "$TAG" "${files[@]}" -R "$REPO" --clobber
           gh release upload "$TAG" latest-mac.yml -R "$REPO" --clobber
           gh release edit "$TAG" -R "$REPO" --draft=false --latest
         env:

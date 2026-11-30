@@ -127,8 +127,19 @@ def unmark(text, atoms):
     return re.sub(r"⟦(a\d+)[^⟧]*⟧", put, text or "")
 
 
+def text_of(v):
+    """A field of a reply that should be a string: as one (a list's strings joined, None as ""), whatever the model
+    wrote, so one odd reply cannot stop a translation."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, list):
+        return " ".join(text_of(x) for x in v)
+    return "" if v is None or isinstance(v, dict) else str(v)
+
+
 def assemble(u, o, atoms, lang, warn):
-    zs = [z.strip() for z in (o.get("sentences") or [])]
+    zs = o.get("sentences")
+    zs = [text_of(z).strip() for z in ([zs] if isinstance(zs, str) else zs if isinstance(zs, list) else [])]
     n = len(u["sents"])
     if len(zs) != n:
         warn(f"{u['id']}: {len(zs)} translated sentences for {n}")
@@ -148,7 +159,7 @@ def assemble(u, o, atoms, lang, warn):
     ev = [s for s in u["lad"]["ev"] if s < len(sents)] or [0]
     # (a line the model translated without a takeaway, a list of keywords: its first sentence stands in, as a paragraph
     # without a model's levels has its own)
-    take_text, reason_text = clean(o.get("takeaway")) or next((z for z in zs if z), ""), clean(o.get("reason"))
+    take_text, reason_text = clean(text_of(o.get("takeaway"))) or next((z for z in zs if z), ""), clean(text_of(o.get("reason")))
     if not take_text or not toks:
         return None
     stop = langs.stop(lang)
@@ -160,7 +171,7 @@ def assemble(u, o, atoms, lang, warn):
     brief.append({"t": stop})
     tn = len(take)
     align(u, brief, ev, atoms, toks, sents)
-    topic = topic_tokens(clean(o.get("topic")), brief, tn, u, atoms, ev, langs.budget(lang)["topic"], toks, sents)
+    topic = topic_tokens(clean(text_of(o.get("topic"))), brief, tn, u, atoms, ev, langs.budget(lang)["topic"], toks, sents)
     return {"toks": toks, "sents": sents, "lad": {"brief": brief, "tn": tn, "topic": topic}}
 
 
@@ -207,28 +218,36 @@ def _ask(doc, lang, tasks, cfg, cache_dir, jobs, log, tick, force, stop, again=F
             return
         rec, cached = res
         cost += 0 if cached else (rec.get("cost") or 0)
-        out = rec["out"]
+        out = rec["out"] if isinstance(rec["out"], dict) else {}
         by_id = {x.get("id"): x for x in llm.units_of(out)}
-        left = 0
+        left, odd = 0, None
         for n, uid in enumerate(us):
             o = by_id.get(f"U{n}")
-            z = assemble(doc["units"][uid], o, doc["atoms"], lang, warnings.append) if o else None
+            try:
+                z = assemble(doc["units"][uid], o, doc["atoms"], lang, warnings.append) if o else None
+            except Exception as e:   # a reply of a shape not foreseen: that paragraph is a gap, asked again (as ladder.read)
+                z, odd = None, e
             if z:
                 doc["units"][uid].setdefault("tr", {})[lang] = z
             else:
                 left += 1
                 warnings.append(f"{uid}: no translation")
-        if again and left:
-            llm.forget(rec)
         if k == 0 and (not again or not (c.get("tr", {}).get(lang) or {}).get("lad")):
-            sec = llm.as_obj(out.get("section"))   # the section's title and lines, and the paper's title
-            # an untitled section (a document's opening text) stays untitled: the model would name it
-            title = (unmark(clean(sec.get("title")), doc["atoms"]) or c["title"]) if c["title"] else ""
-            c.setdefault("tr", {})[lang] = {"title": title,
-                                             "lad": section_ladder(sec, langs.budget(lang)["topic"], doc, c)}
-            if out.get("paper_title") and not (again and meta["titles"].get(lang)):
-                titles[i] = clean(out["paper_title"])
-                meta["titles"][lang] = titles[max(titles)]
+            try:
+                sec = {x: text_of(v) for x, v in llm.as_obj(out.get("section")).items()}   # the section's title and lines, and the paper's title
+                # an untitled section (a document's opening text) stays untitled: the model would name it
+                title = (unmark(clean(sec.get("title")), doc["atoms"]) or c["title"]) if c["title"] else ""
+                c.setdefault("tr", {})[lang] = {"title": title,
+                                                 "lad": section_ladder(sec, langs.budget(lang)["topic"], doc, c)}
+                if out.get("paper_title") and not (again and meta["titles"].get(lang)):
+                    titles[i] = clean(text_of(out["paper_title"]))
+                    meta["titles"][lang] = titles[max(titles)]
+            except Exception as e:
+                odd = e
+        if odd is not None:   # (kept, it would fail the same way on every generation until a regenerate)
+            log(f"  ! {lang} {c['id']}{f' part {k + 1}' if k else ''}: a reply TextFold could not read ({type(odd).__name__}: {odd})")
+        if (again and left) or odd is not None:
+            llm.forget(rec)
         log(f"  {'·' if cached else '✓'} {lang} {c['id']:<14} {len(us):>2} units{f' (part {k + 1})' if k else ''}{' again' if again else ''}")
 
     # each part counted as its reply comes; a section read once all its parts are back, its parts in their order, so
@@ -342,7 +361,12 @@ def _titles(doc, lang, cfg, cache_dir, force, log):
     except Exception as e:
         log(f"  ! {lang} titles: {e}")
         return 0.0
-    got = rec["out"].get("titles", [])
+    got = rec["out"].get("titles") if isinstance(rec["out"], dict) else None
+    if not isinstance(got, list):   # a reply of a shape not foreseen: the titles stay as they are, asked again next time
+        log(f"  ! {lang} titles: a reply TextFold could not read")
+        llm.forget(rec)
+        got = []
+    got = [text_of(t) for t in got]
     for c, t in zip(bare, got):
         c.setdefault("tr", {})[lang] = {"title": clean(t) or c["title"], "lad": None}
     if not meta["titles"].get(lang) and len(got) == len(titles) and clean(got[-1]) != meta["title"]:
@@ -460,7 +484,12 @@ def relevel(doc, lang, uids, cfg, cache_dir, jobs=4, log=print, progress=None, s
             by_id = {x.get("id"): x for x in llm.units_of(res[0]["out"])}
             for n, uid in enumerate(us):
                 o, u = by_id.get(f"U{n}"), doc["units"][uid]
-                made = assemble(u, {**(o or {}), "sentences": said(u["tr"][lang])["sentences"]}, doc["atoms"], lang, lambda w: None) if o else None
+                try:
+                    made = assemble(u, {**(o or {}), "sentences": said(u["tr"][lang])["sentences"]}, doc["atoms"], lang, lambda w: None) if o else None
+                except Exception as e:   # a reply of a shape not foreseen: that paragraph as it was, asked again
+                    log(f"  ! {lang} {uid} levels: a reply TextFold could not read ({type(e).__name__}: {e})")
+                    llm.forget(res[0])
+                    made = None
                 if made:
                     u["tr"][lang] = made
                 else:

@@ -22,7 +22,15 @@ from . import notes, store, translate
 from .tokens import plain
 
 _LOCK = threading.Lock()   # one correction at a time: each reads the translation, changes it and writes it whole
+_PAPERS, _PAPERS_LOCK = {}, threading.Lock()
 MARKER = re.compile(r"⟦(a\d+)[^⟧]*⟧")
+
+
+def paper_lock(pid):
+    """The lock a paper's translations are read, changed and written whole under: by a correction (save), and by a
+    generation laying the corrections over what it made (pipeline._save_tr), so that neither writes over the other."""
+    with _PAPERS_LOCK:
+        return _PAPERS.setdefault(pid, threading.Lock())
 
 
 def _doc(pid, lang):
@@ -171,7 +179,7 @@ def read_back(doc, lang, text):
 def save(pid, lang, text, relevel=False):
     """The translation as the reader edited it (text_of's text), put in place and kept; relevel: its paragraphs changed
     marked to have their levels written again at the next generation. Shape when it does not read back."""
-    with _LOCK:
+    with _LOCK, paper_lock(pid):
         doc, tr = _doc(pid, lang)
         got = read_back(doc, lang, text)
         if not (got["title"] or got["heads"] or got["lines"]):
@@ -184,11 +192,15 @@ def save(pid, lang, text, relevel=False):
             doc["units"][uid]["tr"][lang] = made
         _titles(doc, lang, got)
         marked = sorted(set(tr.get("relevel") or []) | (set(got["lines"]) if relevel else set()))
-        store.save_tr(doc, lang, tr["base"], tr.get("model", ""), relevel=marked)
         kept_lines = [(uid, k, _source(doc, uid, k), x) for uid, lines in got["lines"].items() for k, x in lines.items()]
         heads = {cid: (next(c["title"] for c in doc["chunks"] if c["id"] == cid), t) for cid, t in got["heads"].items()}
         title = (doc["meta"].get("title") or "", got["title"]) if got["title"] else None
-        notes.correct(pid, lambda data: (_keep(data, lang, kept_lines, heads, title), _follow(data, doc, lang, before)))
+        store.save_tr(doc, lang, tr["base"], tr.get("model", ""), relevel=marked)
+        try:
+            notes.correct(pid, lambda data: (_keep(data, lang, kept_lines, heads, title), _follow(data, doc, lang, before)))
+        except BaseException:   # (not kept with the notes: the translation as it was, not an edit shown and then lost)
+            store.write(pid, f"tr-{lang}", tr)
+            raise
         return {"changed": len(kept_lines) + len(heads) + bool(title), "relevel": len(marked)}
 
 

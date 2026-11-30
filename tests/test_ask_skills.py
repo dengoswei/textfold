@@ -1,9 +1,49 @@
 """Verify the Codex protocol boundary without calling a model."""
 import contextlib
+import json
+import os
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from textfold import codex_skills
+from textfold import agents, codex_skills
+
+# a Codex app-server that stands in for one: a line that is not the protocol's first, then its replies as mode says
+# (ok; fail: the turn fails; hang: no turn ever ends; die: it says why on stderr and ends; refuse: no effort "none")
+SERVER = r"""
+import json, sys, time
+mode, log = sys.argv[1], sys.argv[2]
+open(log, "a").write(json.dumps(sys.argv[3:]) + "\n")
+print("WARNING: codex_core: something it logs", flush=True)
+def say(m):
+    print(json.dumps(m), flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    open(log, "a").write(line)
+    k, i = m.get("method"), m.get("id")
+    if k == "initialize":
+        if mode == "die":
+            sys.stderr.write("Error: not signed in, run codex login\n")
+            sys.exit(1)
+        say({"id": i, "result": {}})
+    elif k == "skills/list":
+        say({"id": i, "result": {"data": [{"skills": [{"name": "s", "path": "/s", "enabled": True}, {"name": "t"}]}]}})
+    elif k == "thread/start":
+        say({"id": i, "result": {"thread": {"id": "th"}}})
+    elif k == "turn/start":
+        if mode == "refuse" and m["params"].get("effort") == "none":
+            say({"id": i, "error": {"code": -32600, "message": "unknown variant `none` for reasoning effort"}})
+            continue
+        say({"id": i, "result": {"turn": {"id": "tu"}}})
+        if mode == "hang":
+            time.sleep(60)
+        say({"method": "item/completed", "params": {"threadId": "th", "turnId": "tu",
+             "item": {"type": "agentMessage", "text": '{"answer": "done"}'}}})
+        say({"method": "turn/completed", "params": {"threadId": "th", "turn": {"id": "tu",
+             "status": "failed" if mode == "fail" else "completed", "error": {"message": "model overloaded"}}}})
+"""
 
 
 class AskSkills(unittest.TestCase):
@@ -50,3 +90,52 @@ class AskSkills(unittest.TestCase):
             with self.subTest(skill=skill), self.assertRaises(ValueError):
                 self.ask(**skill)
         self.assertNotIn("turn/start", self.requests)
+
+    def test_a_skill_without_its_keys_is_left_out(self):
+        self.rows[:] = [{"name": "bare"}, {"name": "on", "enabled": True}, "not a skill"]
+        self.assertEqual(codex_skills.list_enabled({}), [{"name": "on", "description": None, "path": None}])
+
+
+class AppServer(unittest.TestCase):
+    """The connection itself, to a stand-in for Codex's app-server."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        (self.tmp / "server.py").write_text(SERVER, encoding="utf-8")
+        self.log = self.tmp / "log.txt"
+
+    def ask(self, mode, effort=None, timeout=20):
+        cmd = [sys.executable, str(self.tmp / "server.py"), mode, str(self.log)]
+        with patch.object(agents, "path_of", lambda r: "/codex"), patch.object(agents, "argv", lambda p: cmd), \
+             patch.object(agents, "child_env", lambda: dict(os.environ)):
+            return codex_skills.answer({"runtime": "codex", "model": "m", "skill": {"name": "s"}, "effort": effort},
+                                       "question", {"type": "object", "required": ["answer"]}, "reading", timeout)
+
+    def sent(self):
+        rows = [json.loads(x) for x in self.log.read_text(encoding="utf-8").splitlines()]
+        return rows[0], [r for r in rows[1:] if isinstance(r, dict)]
+
+    def test_a_line_that_is_not_json_is_passed_over(self):
+        self.assertEqual(self.ask("ok"), {"answer": "done"})
+        args, _ = self.sent()
+        self.assertEqual(args, [*agents.CODEX_LEAN, "app-server"])   # (lean, as every other start of Codex)
+
+    def test_off_is_none_and_low_where_none_is_refused(self):
+        self.assertEqual(self.ask("refuse", "off"), {"answer": "done"})
+        _, rows = self.sent()
+        self.assertEqual([r["params"].get("effort") for r in rows if r.get("method") == "turn/start"], ["none", "low"])
+
+    def test_a_failed_turn_says_why(self):
+        with self.assertRaisesRegex(RuntimeError, "model overloaded"):
+            self.ask("fail", "off")
+        _, rows = self.sent()
+        self.assertEqual(len([r for r in rows if r.get("method") == "turn/start"]), 1)   # (not asked again at "low")
+
+    def test_its_own_words_when_it_ends(self):
+        with self.assertRaisesRegex(RuntimeError, "closed the skill connection: Error: not signed in"):
+            self.ask("die")
+
+    def test_the_timeout(self):
+        with self.assertRaisesRegex(RuntimeError, "timed out"):
+            self.ask("hang", timeout=3)

@@ -20,6 +20,7 @@ import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
 
 from . import agents
@@ -115,8 +116,71 @@ def kept(f):
     return rec if isinstance(rec, dict) and "out" in rec else None
 
 
+# ── profiling: one line per model call, when TEXTFOLD_PROFILE names a file (evals/profile.py reads it) ───────
+# The task is told by the reply's shape (the schema each caller asks with), so no caller passes anything more;
+# tests/test_evals.py checks that every caller's schema is named here.
+_TASKS = [   # (the keys of a schema's properties, the task), most specific first
+    ({"paper_title", "section", "units"}, "translate"),
+    ({"section", "units"}, "ladder"),
+    ({"section"}, "ladder-section"),
+    ({"links"}, "links"),
+    ({"titles"}, "translate-titles"),
+    ({"units"}, "translate-relevel"),
+    ({"answer", "takeaway", "next", "need"}, "ask-map"),   # (a question's first call from the text's map: notes.ask)
+    ({"answer", "takeaway", "next"}, "ask"),
+    ({"answer", "takeaway"}, "record-ask"),
+    ({"opening", "texts", "closing"}, "record-digest"),
+    ({"opening", "parts", "closing"}, "record-compose"),
+    ({"ok"}, "connection-test"),
+]
+_PROFILE_LOCK = threading.Lock()
+
+
+def task_of(schema):
+    """The task a call is for, as its schema tells it: "ladder", "ask", ... or "other"."""
+    keys = set((schema or {}).get("properties") or {})
+    return next((t for k, t in _TASKS if k == keys), "other")
+
+
+def _rough_tokens(text):
+    """(notes._rough_tokens: a CJK character one token, four other characters one)"""
+    cjk = len(re.findall(r"[぀-ヿ㐀-鿿가-힯]", text or ""))
+    return cjk + (len(text or "") - cjk) // 4
+
+
+def _profile(spec, prompt, schema, system, secs, cached, rec, err):
+    path = os.environ.get("TEXTFOLD_PROFILE")
+    if not path:
+        return
+    out = (rec or {}).get("out")
+    row = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "task": task_of(schema),
+           "model": spec.get("id"), "kind": spec.get("kind"), "effort": spec.get("effort"), "tools": bool(spec.get("tools")),
+           "skill": (spec.get("skill") or {}).get("name"), "cached": bool(cached), "secs": round(secs, 3),
+           "prompt_chars": len(prompt), "system_chars": len(system or ""), "prompt_tokens": _rough_tokens(prompt) + _rough_tokens(system),
+           "reply_tokens": _rough_tokens(json.dumps(out, ensure_ascii=False)) if out is not None else 0,
+           "cost": (rec or {}).get("cost"), "note": (rec or {}).get("note"), "error": str(err)[:300] if err else None}
+    try:
+        with _PROFILE_LOCK, open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:   # profiling never fails a call
+        pass
+
+
 def call(prompt, schema, model, cache_dir: Path, force=False, timeout=900, system=SYSTEM):
     """(system: the generation's role unless a caller has another, as the questions about a paper do)"""
+    if not os.environ.get("TEXTFOLD_PROFILE"):
+        return _call(prompt, schema, model, cache_dir, force, timeout, system)
+    spec, t0 = spec_of(model), time.monotonic()
+    try:
+        rec, cached = _call(prompt, schema, spec, cache_dir, force, timeout, system)
+    except Exception as e:
+        _profile(spec, prompt, schema, system, time.monotonic() - t0, False, None, e)
+        raise
+    _profile(spec, prompt, schema, system, time.monotonic() - t0, cached, rec, None)
+    return rec, cached
+
+
+def _call(prompt, schema, model, cache_dir: Path, force=False, timeout=900, system=SYSTEM):
     spec = spec_of(model)
     if spec.get("skill"):
         from . import codex_skills
@@ -148,9 +212,10 @@ def call(prompt, schema, model, cache_dir: Path, force=False, timeout=900, syste
     except Stopped:
         raise
     except Exception as e:
-        # A reasoning level is a request, never a condition: whatever went wrong with it set (a flag or field an API no
-        # longer takes, a level a model does not have), the call is made once more the model's own way.
-        if not effort:
+        # A reasoning level is a request, never a condition: where it was refused (a flag or field an API no longer
+        # takes, a level a model does not have), the call is made once more the model's own way. A timeout, a rate
+        # limit or a key refused would only fail again, at twice the cost.
+        if not effort or not level_refused(e):
             raise
         note = f"reasoning level {effort} dropped: {str(e)[:200]}"
         out, cost = _once(prompt, schema, {**spec, "effort": None}, timeout, system)
@@ -158,7 +223,9 @@ def call(prompt, schema, model, cache_dir: Path, force=False, timeout=900, syste
     if note:
         rec["note"] = note
     # written beside it and moved onto its name: a process that dies here leaves a .tmp, never half a reply to read back
-    half = f.with_name(f.name + ".tmp")
+    # (a name of its own per writer: two threads making the same call at once each move their own reply, where one
+    # .tmp shared between them was moved by the first and missing for the second)
+    half = f.with_name(f"{f.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     half.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(half, f)
     return {**rec, "file": str(f)}, False
@@ -172,7 +239,6 @@ def as_answered(ex, fn, items, log=None, model=""):
     job's progress then counts every reply, where one slow call first in line held it at 0 while the others were in
     (reported: ladder 0/14 for minutes). While none comes back, the log says so once a minute, the model named."""
     from concurrent.futures import FIRST_COMPLETED, wait
-    import time
     pending, since = {ex.submit(fn, x) for x in items}, time.time()
     while pending:
         done, pending = wait(pending, timeout=WAIT_NOTE, return_when=FIRST_COMPLETED)
@@ -186,6 +252,22 @@ def forget(rec):
     """A kept reply its caller could not read, dropped: the next generation asks the model again, without a force."""
     if rec.get("file"):
         Path(rec["file"]).unlink(missing_ok=True)
+
+
+_NOT_LEVEL = re.compile(r"\b(429|401|403)\b|rate.?limit|too many requests|quota|overloaded|unauthori[sz]ed|forbidden"
+                        r"|authenticat|api.?key|key was rejected|log.?in\b|sign.?in|timed? ?out|could not connect", re.I)
+_LEVEL = re.compile(r"\b400\b|bad.?request|effort|thinking|reasoning|budget|unknown|unrecogni[sz]ed|unsupported|not supported"
+                    r"|invalid|unexpected argument|no such option|not allowed", re.I)
+
+
+def level_refused(e):
+    """Whether an error may be a reasoning level refused (the call then worth making without it): an HTTP 400, an
+    option or value not taken; never a timeout, a rate limit or a sign-in refused."""
+    import subprocess
+    if isinstance(e, subprocess.TimeoutExpired):
+        return False
+    said = f"{type(e).__name__}: {e}"
+    return not _NOT_LEVEL.search(said) and bool(_LEVEL.search(said))
 
 
 def _once(prompt, schema, spec, timeout, system):
@@ -214,6 +296,12 @@ def _once(prompt, schema, spec, timeout, system):
     return openai_call(prompt, schema, spec, system, timeout)
 
 
+# Claude Code's words when it cannot sign in (Not logged in · Please run /login, Invalid API key, an OAuth token expired,
+# an apiKeyHelper of the user settings not run; a Claude Code too old for --setting-sources)
+_SIGN_IN = re.compile(r"/login|log(ged)?.?in\b|sign(ed)?.?in|authenticat|unauthori[sz]ed|api.?key|oauth|credential|\b40[13]\b"
+                      r"|setting.?sources", re.I)
+
+
 def _claude(prompt, schema, model, effort, timeout, system=SYSTEM, tools=False, cmd=None):
     """(cmd: the command that starts it, a custom agent's; else the Claude Code found here)"""
     if cmd is None:
@@ -239,7 +327,7 @@ def _claude(prompt, schema, model, effort, timeout, system=SYSTEM, tools=False, 
     with agents.scratch() as tmp:   # (looking it up on the web: with the user's own settings at once)
         r = agents.run(cmd + ([] if tools else ["--setting-sources", "project,local"]), input=prompt, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=tmp)
-        if r.returncode and not tools:
+        if r.returncode and not tools and _SIGN_IN.search(f"{r.stderr}\n{r.stdout}"):   # (any other failure would fail again)
             r = agents.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout, env=env, cwd=tmp)
     if r.returncode:
@@ -251,10 +339,8 @@ def _claude(prompt, schema, model, effort, timeout, system=SYSTEM, tools=False, 
         raise RuntimeError(f"claude -p error: {str(d.get('result'))[:1500]}")
     out = d.get("structured_output")
     if out is None:
-        m = re.search(r"\{.*\}", d.get("result") or "", re.S)
-        out = json.loads(m.group(0)) if m else None
-    if out is None:
-        raise RuntimeError("no JSON in reply")
+        from .llm_openai import json_of
+        out = json_of(d.get("result") if isinstance(d.get("result"), str) else "", schema)
     return out, d.get("total_cost_usd")
 
 

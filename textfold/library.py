@@ -17,12 +17,13 @@ before this was kept is dated as well); when it was opened, each time the reader
      "added": {"2512.24601": 1791000000.0}, "opened": {"2512.24601": 1792000000.0}}
 """
 import json
+import os
 import re
 import secrets
 import threading
 import time
 
-from . import store
+from . import atomic, store
 
 _lock = threading.Lock()
 
@@ -37,9 +38,25 @@ def _times(d, key):
 
 
 def load():
+    """The library as library.json has it; none yet: empty. A file that does not read as one (cut short, edited by hand)
+    is set aside as library.json.bad-<time>, to be put right, and the library starts empty; one that cannot be read at
+    the moment (another program has it open) raises, so that nothing is saved over it."""
+    f, text = path(), None
     try:
-        d = json.loads(store.read_text(path()))
-    except (OSError, ValueError):
+        text = store.read_text(f)
+        d = json.loads(text)
+        if not isinstance(d, dict):
+            raise ValueError("not an object")
+    except FileNotFoundError:
+        d = {}
+    except ValueError as e:
+        bad = f.with_name(f"{f.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}")
+        try:
+            if store.read_text(f) == text:   # (not one saved since by another thread, which reads)
+                os.replace(f, bad)
+                print(f"library.json does not read ({e}): set aside as {bad.name}", flush=True)
+        except OSError:   # (another thread set it aside first)
+            pass
         d = {}
     folders = [{"id": f["id"], "name": f["name"], **({"parent": f["parent"]} if isinstance(f.get("parent"), str) else {})}
                for f in d.get("folders") or []
@@ -61,11 +78,7 @@ def load():
 
 
 def _save(d):
-    f = path()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name(f.name + ".tmp")
-    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(f)
+    atomic.write_json(path(), d, indent=1)
 
 
 def folders():
@@ -205,6 +218,13 @@ def opened(pid):
         d = load()
         d["opened"][pid] = time.time()
         _save(d)
+
+
+def placement(pid):
+    """A document's place in the library, changing nothing: {"of": folder, "names": name, "added": time, "opened":
+    time}, those it has (what forget takes away, to be kept with it in the trash before it is)."""
+    d = load()
+    return {k: d[k][pid] for k in ("of", "names", "added", "opened") if pid in d[k]}
 
 
 def forget(pid):

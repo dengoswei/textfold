@@ -9,12 +9,16 @@ reader's choice, else Claude Code's sonnet when Claude Code is here, else the fi
 """
 import json
 import os
-import shutil
+import threading
+import time
 
-from . import agents, bridges, providers
+from . import agents, atomic, bridges, providers
 from .store import HOME, OLD_HOMES, read_text
 
 SETTINGS = HOME / "settings.json"
+# held where the settings are read, changed and saved again (the server answers on many threads): a change made
+# between another's read and its save would be lost
+LOCK = threading.RLock()
 # How much the model may think, per task, in levels every caller maps onto its own (llm.py). Not a setting: a reader is
 # here to read. Measured on one paper (2026-10-04): thinking adds time, not quality, to the levels and the
 # translation, while the links need some.
@@ -28,16 +32,27 @@ ANTHROPIC_PRESET = {"id": "anthropic", "name": "Anthropic", "base": "https://api
 
 
 def load_settings():
-    s = {"model": None, "ask_model": None, "ask_effort": None, "efforts": {}, "providers": [], "custom_agents": [], "use_thoughtdag_env": False,
+    s = {"model": None, "ask_model": None, "ask_effort": None, "ask_context": "auto", "ask_full_tokens": None, "efforts": {}, "providers": [], "custom_agents": [], "use_thoughtdag_env": False,
          "pdf_tier": "fast", "pdf_online": True, "engine_path": None, "zotero": {},
          "lang": None}   # the reader's language as the page last told it (the page keeps its own: pf-ui-lang), for other programs
-    old_home = next((h for h in OLD_HOMES if (h / "settings.json").exists()), None)
-    if not SETTINGS.exists() and old_home:   # from before the name TextFold: copied, kept
-        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(old_home / "settings.json", SETTINGS)
-        os.chmod(SETTINGS, 0o600)
-    if SETTINGS.exists():
-        old = json.loads(read_text(SETTINGS))
+    with LOCK:
+        old_home = next((h for h in OLD_HOMES if (h / "settings.json").exists()), None)
+        if not SETTINGS.exists() and old_home:   # from before the name TextFold: copied, kept
+            atomic.write_bytes(SETTINGS, (old_home / "settings.json").read_bytes(), mode=0o600)
+        if not SETTINGS.exists():
+            return s
+        try:
+            old = json.loads(read_text(SETTINGS))
+            if not isinstance(old, dict):
+                raise ValueError("not an object")
+        except ValueError:
+            # (a file that is not settings, half written by a version before atomic.py or broken by hand: kept aside
+            # for its keys to be found again, and the defaults used, where every request failed on it)
+            try:
+                SETTINGS.replace(SETTINGS.with_name(f"settings.json.bad-{time.strftime('%Y%m%d-%H%M%S')}"))
+            except OSError:
+                pass
+            return s
         s.update({k: v for k, v in old.items() if k in s})
         if not s["model"] and old.get("backend") == "claude-cli":  # the settings of v0.4
             s["model"] = f"claude/claude-code/{old.get('cli_model') or 'sonnet'}"
@@ -60,9 +75,10 @@ def import_thoughtdag_env(s):
 
 
 def save_settings(s):
-    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS.write_text(json.dumps(s, indent=1, ensure_ascii=False), encoding="utf-8")
-    os.chmod(SETTINGS, 0o600)
+    """Written whole (atomic.py: a reader on another thread never finds half of it, a crash never leaves half), and
+    readable by its owner alone from the start: it holds API keys."""
+    with LOCK:
+        atomic.write_json(SETTINGS, s, mode=0o600, indent=1)
 
 
 def provider_list(s, live=None):
@@ -173,6 +189,17 @@ def ask_spec(s=None, tools=False):
     # tools: an agent on this computer looks it up on the web with its own tools, as the reader asked beside the question
     # (agents.py); a service has none
     return {**spec, "tools": True} if tools and spec.get("kind") == "agent" else spec
+
+
+def ask_context(s=None):
+    """How much of a text a question is asked with, as the settings say (notes.CONTEXTS): "lean" (the fewest tokens: its
+    map and the paragraphs the question needs), "auto" (in full when it is short; ask_full_tokens, a number of tokens of
+    the reader's own, says how short) or "full" (in full whenever the model takes it, up to notes.FULL_MOST or that
+    number, if more); and that number, or None."""
+    s = load_settings() if s is None else s
+    mode = s.get("ask_context") if s.get("ask_context") in ("lean", "auto", "full") else "auto"
+    n = s.get("ask_full_tokens")
+    return mode, (int(n) if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0 else None)
 
 
 def label(model_id, s=None):

@@ -13,8 +13,8 @@ const dir = path.join(__dirname, '..', 'extension');
 const plain = (x) => JSON.parse(JSON.stringify(x));   // (from the extension's own context)
 const READING = { defuddle: { html: '<p>Top</p>', title: 'A', words: 120 }, notes: 0, errors: [] };
 
-// native: what TextFold's host does with a message (by default, keeps it)
-function background(readerFails, native) {
+// native: what TextFold's host does with a message (by default, keeps it); snap: the frames' snapshots, if not these
+function background(readerFails, native, snap) {
   const sent = [], badges = [], scripts = [], tabs = [], titles = [], installed = [];
   const chrome = {
     action: { onClicked: { addListener() {} }, setBadgeText: (b) => badges.push(b.text), setBadgeBackgroundColor() {}, setTitle: (t) => titles.push(t.title) },
@@ -25,7 +25,7 @@ function background(readerFails, native) {
         if (readerFails) throw new Error('Cannot access contents of the page');
         return [{ frameId: 0, result: null }];
       }
-      return [
+      return snap || [
         { frameId: 0, result: { url: 'https://a.example/p', title: 'A', html: '<html><body><p>Top</p><div class="x" data-tf-frame="0" data-tf-frame-src="https://a.example/inner?a=1&amp;b=2"><!--TF-FRAME-0--></div><div data-tf-frame="1" data-tf-frame-src="https://ads.example/x"><!--TF-FRAME-1--></div></body></html>' } },
         { frameId: 7, result: { url: 'https://a.example/inner?a=1&b=2', title: '', html: '<html><head></head><body><p>Inside</p></body></html>' } },
       ];
@@ -54,6 +54,19 @@ test('the frames are put in their places and the page is sent to TextFold', asyn
   assert.match(msg.html, /data-tf-frame-src="https:\/\/a\.example\/inner\?a=1&amp;b=2"><p>Inside<\/p><\/div>/);
   assert.match(msg.html, /<!--TF-FRAME-1-->/);   // (a frame the tab did not let it into: its place, empty)
   assert.deepEqual(b.badges, ['…', '✓']);
+});
+
+test("a frame is found by its id, wherever it went; a frame's own frames are put in it; a '>' in an attribute is no tag's end", async () => {
+  const b = background(false, null, [
+    { frameId: 0, result: { url: 'https://a.example/p', title: 'A', html: '<html><body><div data-tf-frame="0" data-tf-frame-src="https://a.example/old" title="a &gt; b" data-tf-frame-id="5"><!--TF-FRAME-0--></div><div data-tf-frame="1" data-tf-frame-src="https://a.example/gone" data-tf-frame-id="6"><!--TF-FRAME-1--></div></body></html>' } },
+    { frameId: 5, result: { url: 'https://b.example/new', title: '', html: '<html><body><p>Moved</p><div data-tf-frame="0" data-tf-frame-src="https://c.example/g" data-tf-frame-id="9"><!--TF-FRAME-0--></div></body></html>' } },
+    { frameId: 9, result: { url: 'https://c.example/g', title: '', html: '<html><body><p>Grandchild</p></body></html>' } },
+  ]);
+  await b.capture({ id: 3, index: 0 });
+  const { html } = b.sent[0][1];
+  assert.match(html, /title="a &gt; b"><p>Moved<\/p><div data-tf-frame="0" data-tf-frame-src="https:\/\/c\.example\/g"><p>Grandchild<\/p><\/div><\/div>/);
+  assert.match(html, /data-tf-frame-src="https:\/\/a\.example\/gone"><!--TF-FRAME-1--><\/div>/);
+  assert.doesNotMatch(html, /data-tf-frame-id/);
 });
 
 test('the readings are made in the top frame, on the snapshot sent, and sent with it', async () => {

@@ -33,15 +33,18 @@ export function wrapText(text: string, width = 78): string[] {
 		const out: string[] = [];
 		let buf: string = "";
 		for (const word of line.split(" ")) {
-			for (let rest = word.length > width ? word : ""; rest; ) {	// a token wider than the line: hard-break it
-				if (buf) { out.push(buf); buf = ""; }
-				if (rest.length > width) {
-					out.push(rest.slice(0, width));
-					rest = rest.slice(width);
-				} else {
-					buf = rest;	// the tail joins the normal flow
-					rest = "";
+			if (word.length > width) {	// a token wider than the line: hard-broken, its tail in buf (not the word again)
+				for (let rest = word; rest; ) {
+					if (buf) { out.push(buf); buf = ""; }
+					if (rest.length > width) {
+						out.push(rest.slice(0, width));
+						rest = rest.slice(width);
+					} else {
+						buf = rest;	// the tail joins the normal flow
+						rest = "";
+					}
 				}
+				continue;
 			}
 			const next = buf ? `${buf} ${word}` : word;
 			if (next.length > width && buf) {

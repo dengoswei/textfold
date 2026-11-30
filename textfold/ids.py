@@ -18,7 +18,7 @@ import threading
 
 from bs4 import BeautifulSoup
 
-from . import notes, store
+from . import atomic, notes, store
 from .parse import parse
 from .tokens import plain
 
@@ -165,9 +165,7 @@ def remember(pid, old, new):
             data["sections"].pop(sid, None)
         f = store.pdir(pid) / FILE
         if data["units"] or data["sections"] or f.exists():
-            tmp = f.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"format": FORMAT, "version": VERSION, **data}, indent=1, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(f)
+            atomic.write_json(f, {"format": FORMAT, "version": VERSION, **data}, indent=1)
         return data
 
 

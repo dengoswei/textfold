@@ -20,16 +20,22 @@ const badge = (tabId, text, color) => {
   if (color) chrome.action.setBadgeBackgroundColor({ tabId, color });
 };
 
-// the frames' own pages, put where the page shows them (by their address, in order)
+// the frames' own pages, put where the page shows them, and their own frames in them (again, a few deep at most):
+// each by its frame's id where the snapshot has it (snapshot.js), else by its address, in order
 function withFrames(top, frames) {
   const left = [...frames];
-  const unq = (s) => s.replace(/&quot;/g, '"').replace(/&amp;/g, '&');
-  return top.html.replace(/<div([^>]*?) data-tf-frame-src="([^"]*)"([^>]*)><!--TF-FRAME-(\d+)--><\/div>/g, (all, a, src, b) => {
-    const i = left.findIndex((f) => f.url === unq(src));
+  const PLACE = /<div([^>]*?) data-tf-frame-src="([^"]*)"([^>]*)><!--TF-FRAME-(\d+)--><\/div>/g, ID = / data-tf-frame-id="(\d+)"/;
+  const unq = (s) => s.replace(/&quot;/g, '"').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const fill = (html) => html.replace(PLACE, (all, a, src, b) => {
+    const id = ID.exec(b), i = id ? left.findIndex((f) => f.frameId === +id[1]) : left.findIndex((f) => f.url === unq(src));
     if (i < 0) return all;
     const body = /<body[^>]*>([\s\S]*)<\/body>/.exec(left.splice(i, 1)[0].html);
-    return `<div${a} data-tf-frame-src="${src}"${b}>${body ? body[1] : ''}</div>`;
+    return `<div${a} data-tf-frame-src="${src}"${b.replace(ID, '')}>${body ? body[1] : ''}</div>`;
   });
+  let html = top.html;
+  for (let n = 0; n < 8; n++) { const next = fill(html); if (next === html) break; html = next; }
+  // (the ids are the tab's, of this capture: not sent; a frame not found keeps its place, empty)
+  return html.replace(PLACE, (all, a, src, b, k) => `<div${a} data-tf-frame-src="${src}"${b.replace(ID, '')}><!--TF-FRAME-${k}--></div>`);
 }
 
 // Run in the page's own world, not the extension's: where the page's MathJax drew a formula (its drawing has no
@@ -84,7 +90,7 @@ async function capture(tab) {
     const got = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['snapshot.js'] });
     const top = (got.find((r) => r.frameId === 0) || {}).result;
     if (!top || !top.html) throw new Error('no-page');
-    const frames = got.filter((r) => r.frameId !== 0 && r.result && r.result.html).map((r) => r.result);
+    const frames = got.filter((r) => r.frameId !== 0 && r.result && r.result.html).map((r) => ({ ...r.result, frameId: r.frameId }));
     const html = withFrames(top, frames);
     const message = { format: 'textfold/snapshot', version: PROTOCOL, url: top.url, title: top.title, html,
                       read: await readings(tab.id, html, top.url), taken: new Date().toISOString(), how: 'extension' };

@@ -22,7 +22,7 @@ SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required
 
 
 class Runs:
-    """subprocess.run as the agents' runners call it: the commands kept, a reply each understands."""
+    """agents.run as the agents' runners call it: the commands kept, a reply each understands."""
     def __init__(self):
         self.cmds = []
 
@@ -41,7 +41,7 @@ class Commands(unittest.TestCase):
     def run_agent(self, runtime, tools):
         runs = Runs()
         with mock.patch.object(agents, "path_of", lambda r: f"/bin/{r}"), mock.patch.object(agents, "argv", lambda p: [p]), \
-             mock.patch("subprocess.run", runs), mock.patch.object(agents, "env_for", lambda p: {}), \
+             mock.patch.object(agents, "run", runs), mock.patch.object(agents, "env_for", lambda p: {}), \
              mock.patch.object(agents, "child_env", lambda: {}):   # (no login shell asked for its PATH)
             spec = {"kind": "agent", "runtime": runtime, "model": "m", "id": f"x/{runtime}/m", **({"tools": True} if tools else {})}
             out, _ = llm._once("Say ok.", SCHEMA, spec, 60, "You answer with JSON only.")

@@ -148,9 +148,10 @@ def call(prompt, schema, model, cache_dir: Path, force=False, timeout=900, syste
     except Stopped:
         raise
     except Exception as e:
-        # A reasoning level is a request, never a condition: whatever went wrong with it set (a flag or field an API no
-        # longer takes, a level a model does not have), the call is made once more the model's own way.
-        if not effort:
+        # A reasoning level is a request, never a condition: where it was refused (a flag or field an API no longer
+        # takes, a level a model does not have), the call is made once more the model's own way. A timeout, a rate
+        # limit or a key refused would only fail again, at twice the cost.
+        if not effort or not level_refused(e):
             raise
         note = f"reasoning level {effort} dropped: {str(e)[:200]}"
         out, cost = _once(prompt, schema, {**spec, "effort": None}, timeout, system)
@@ -188,6 +189,22 @@ def forget(rec):
         Path(rec["file"]).unlink(missing_ok=True)
 
 
+_NOT_LEVEL = re.compile(r"\b(429|401|403)\b|rate.?limit|too many requests|quota|overloaded|unauthori[sz]ed|forbidden"
+                        r"|authenticat|api.?key|key was rejected|log.?in\b|sign.?in|timed? ?out|could not connect", re.I)
+_LEVEL = re.compile(r"\b400\b|bad.?request|effort|thinking|reasoning|budget|unknown|unrecogni[sz]ed|unsupported|not supported"
+                    r"|invalid|unexpected argument|no such option|not allowed", re.I)
+
+
+def level_refused(e):
+    """Whether an error may be a reasoning level refused (the call then worth making without it): an HTTP 400, an
+    option or value not taken; never a timeout, a rate limit or a sign-in refused."""
+    import subprocess
+    if isinstance(e, subprocess.TimeoutExpired):
+        return False
+    said = f"{type(e).__name__}: {e}"
+    return not _NOT_LEVEL.search(said) and bool(_LEVEL.search(said))
+
+
 def _once(prompt, schema, spec, timeout, system):
     effort, tools = spec.get("effort"), bool(spec.get("tools"))   # (tools: the agent's own web tools, agents.py)
     if spec["kind"] == "agent":
@@ -212,6 +229,12 @@ def _once(prompt, schema, spec, timeout, system):
         return _anthropic(prompt, schema, spec, timeout, system)
     from .llm_openai import call as openai_call
     return openai_call(prompt, schema, spec, system, timeout)
+
+
+# Claude Code's words when it cannot sign in (Not logged in · Please run /login, Invalid API key, an OAuth token expired,
+# an apiKeyHelper of the user settings not run; a Claude Code too old for --setting-sources)
+_SIGN_IN = re.compile(r"/login|log(ged)?.?in\b|sign(ed)?.?in|authenticat|unauthori[sz]ed|api.?key|oauth|credential|\b40[13]\b"
+                      r"|setting.?sources", re.I)
 
 
 def _claude(prompt, schema, model, effort, timeout, system=SYSTEM, tools=False, cmd=None):
@@ -239,7 +262,7 @@ def _claude(prompt, schema, model, effort, timeout, system=SYSTEM, tools=False, 
     with agents.scratch() as tmp:   # (looking it up on the web: with the user's own settings at once)
         r = agents.run(cmd + ([] if tools else ["--setting-sources", "project,local"]), input=prompt, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=tmp)
-        if r.returncode and not tools:
+        if r.returncode and not tools and _SIGN_IN.search(f"{r.stderr}\n{r.stdout}"):   # (any other failure would fail again)
             r = agents.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout, env=env, cwd=tmp)
     if r.returncode:
@@ -251,10 +274,8 @@ def _claude(prompt, schema, model, effort, timeout, system=SYSTEM, tools=False, 
         raise RuntimeError(f"claude -p error: {str(d.get('result'))[:1500]}")
     out = d.get("structured_output")
     if out is None:
-        m = re.search(r"\{.*\}", d.get("result") or "", re.S)
-        out = json.loads(m.group(0)) if m else None
-    if out is None:
-        raise RuntimeError("no JSON in reply")
+        from .llm_openai import json_of
+        out = json_of(d.get("result") if isinstance(d.get("result"), str) else "", schema)
     return out, d.get("total_cost_usd")
 
 

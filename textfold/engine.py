@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -70,9 +71,10 @@ def target():
 
 def _record(folder):
     from . import models
-    s = models.load_settings()
-    s["engine_path"] = str(folder) if folder else None
-    models.save_settings(s)
+    with models.LOCK:
+        s = models.load_settings()
+        s["engine_path"] = str(folder) if folder else None
+        models.save_settings(s)
 
 
 def choose(folder):
@@ -145,16 +147,27 @@ def status():
     return out
 
 
+STOP_GRACE = 5   # seconds a step stopped has to end on its own before its tree is killed
+
+
 def _run(cmd, env, log, stop, on_line=None):
     """A step of the install or a conversion: its output to the job's log (tqdm's bars, split on carriage returns,
     to on_line); stopped at once when the reader stops the job. A step that fails says so with the last line it wrote
     (a Python error's own line, the error itself), which the reader sees where else there were only its exit code (#140)."""
-    p = subprocess.Popen([str(c) for c in cmd], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    from . import agents
+    # (a session of its own: Stop ends what it started too, a worker of the PDF engine, as agents.run ends an agent's)
+    p = subprocess.Popen([str(c) for c in cmd], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         **({} if agents.WIN else {"start_new_session": True}))
     if stop is not None:   # a model that hangs on a page prints nothing for minutes: stopped from outside the read
         def watch():
             while p.poll() is None:
                 if stop.wait(0.5):
-                    p.terminate()
+                    agents.kill_tree(p, signal.SIGTERM)   # (on Windows taskkill /T at once: it has no gentler way)
+                    for _ in range(int(STOP_GRACE * 10)):   # (a moment to end on its own), then the whole tree
+                        if p.poll() is not None:
+                            break
+                        time.sleep(.1)
+                    agents.kill_tree(p)
                     return
         threading.Thread(target=watch, daemon=True).start()
     buf, last, said = b"", "", ""
@@ -178,7 +191,7 @@ def _run(cmd, env, log, stop, on_line=None):
         code = p.wait()
     finally:
         if p.poll() is None:
-            p.kill()
+            agents._end_tree(p)
     if stop is not None and stop.is_set():
         raise Stopped()
     if code:

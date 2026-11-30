@@ -16,13 +16,12 @@ sent again the next way, and last with no reasoning field at all, which every en
 remembered for the rest of the run.
 """
 import json
-import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import __version__
+from . import __version__, agents
 
 # every request to a provider says it is TextFold's (its /models too: providers.probe): a front such as Cloudflare's
 # refuses Python's own "Python-urllib/3.x" (error 1010, as Atlas Cloud's does, #115)
@@ -69,7 +68,7 @@ def _post(url, body, headers, timeout):
 def _events(raw):
     """A streamed reply (data: {chunk} lines, data: [DONE] last) as one chat completion: the pieces of its first
     choice joined, its usage if a chunk carries one. A chunk that is only an error is given back as it came."""
-    text, usage = [], None
+    text, usage, finish = [], None, None
     for line in raw.decode("utf-8", errors="replace").split("\n"):   # (not splitlines: a reply may hold U+2028)
         line = line.strip()
         if not line.startswith("data:"):
@@ -89,13 +88,15 @@ def _events(raw):
         for c in chunk.get("choices") or []:
             if not isinstance(c, dict) or c.get("index", 0) != 0:
                 continue
+            finish = c.get("finish_reason") or finish
             part = c.get("delta") or c.get("message") or {}
             piece = part.get("content") if isinstance(part, dict) else None
             if isinstance(piece, list):
                 piece = "".join((p.get("text") or "") if isinstance(p, dict) else str(p) for p in piece)
             if isinstance(piece, str):
                 text.append(piece)
-    return {"choices": [{"message": {"content": "".join(text)}}], **({"usage": usage} if usage else {})}
+    return {"choices": [{"message": {"content": "".join(text)}, **({"finish_reason": finish} if finish else {})}],
+            **({"usage": usage} if usage else {})}
 
 
 def _content(d):
@@ -110,6 +111,28 @@ def _content(d):
     if isinstance(c, list):
         c = "".join((p.get("text") or "") if isinstance(p, dict) else str(p) for p in c)
     return c if isinstance(c, str) else ""
+
+
+def json_of(text, schema=None):
+    """The reply's JSON object: what a reasoning model thought aloud (<think>…</think>) left out, then the first object
+    that parses and has the schema's required keys (agents.parse_json), else the first that parses at all (a reply
+    missing a key is read as before, its caller making do). Where a greedy {.*} took a thought's braces, or prose's
+    after the object, along with it, and failed to parse."""
+    text = text or ""
+    if "</think>" in text:   # (some providers send the closing tag alone)
+        text = text.rsplit("</think>", 1)[1]
+    try:
+        return agents.parse_json(text, schema)
+    except RuntimeError:
+        if not (schema or {}).get("required"):
+            raise
+        return agents.parse_json(text)
+
+
+def cut_off(d):
+    """Whether a completion stopped at its length limit: its JSON is then cut off too."""
+    first = (d.get("choices") or [None])[0] if isinstance(d, dict) and isinstance(d.get("choices"), list) else None
+    return isinstance(first, dict) and first.get("finish_reason") == "length"
 
 
 def reasoning(base, level):
@@ -189,14 +212,16 @@ def call(prompt, schema, spec, system, timeout):
                 i += 1
                 continue
             raise last
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
-        m = re.search(r"\{.*\}", text, re.S)
-        if not m and i + 1 < len(shapes) and r:   # an answer left in the reasoning, none in the reply: ask the plain way
-            i += 1
-            continue
-        if not m:
-            raise RuntimeError("no JSON in reply")
+        if cut_off(d):   # (as the Anthropic API's: llm._anthropic)
+            raise RuntimeError(f"{spec.get('provider') or base}: the reply was cut off at max_tokens (finish_reason: length)")
+        try:
+            out = json_of(text, schema)
+        except RuntimeError:
+            if i + 1 < len(shapes) and r:   # an answer left in the reasoning, none in the reply: ask the plain way
+                i += 1
+                continue
+            raise
         _WORKED[key] = i
         cost = ((d.get("usage") or {}).get("cost")) if "openrouter.ai" in base else None
-        return json.loads(m.group(0)), cost
+        return out, cost
     raise RuntimeError(f"{spec.get('provider') or base}: {last}")

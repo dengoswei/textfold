@@ -25,7 +25,7 @@ SPEC = {"kind": "agent", "model": "m"}
 
 def ask(runtime, run):
     with mock.patch.object(agents, "path_of", lambda r: f"/bin/{r}"), mock.patch.object(agents, "argv", lambda p: [p]), \
-         mock.patch("subprocess.run", run), mock.patch.object(agents, "child_env", lambda: {}):
+         mock.patch.object(agents, "run", run), mock.patch.object(agents, "child_env", lambda: {}):
         return llm._once("Say ok.", SCHEMA, {**SPEC, "runtime": runtime, "id": f"x/{runtime}/m"}, 60, "You answer with JSON only.")
 
 

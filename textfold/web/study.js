@@ -89,9 +89,11 @@
     }
     at = 0; revealed = false; graded = 0; note = ''; result = null;
   }
-  function open() {
+  function open(opts) {   // (opts: {mode, scope}, '' the whole text: from the end of the text, below)
     const chatX = document.querySelector('.chat:not([hidden]) .ch-x');
     if (chatX) chatX.click();
+    if (opts && opts.mode) { mode = opts.mode; store.set('textfold.study.mode', mode); }
+    if (opts && opts.scope !== undefined) scope = opts.scope;
     build();
     panel.hidden = false;
     studyBtn.classList.add('on');
@@ -399,5 +401,59 @@
   labels();
   rateBox.title = T().lr_ls_rate;
   loadCards();
+  // ── how far it is read, and the end of the text (app only: library.py keeps them). The furthest paragraph reached, as a
+  //    share of them all, goes to the library as the reader scrolls (only ever further). Past the last section, a card:
+  //    mark it done (it goes to the Archive, out of the library's list), or first test oneself on it while it is fresh ──
+  if (APP) {
+    const ids = D.chunks.flatMap((c) => c.units).filter((uid) => D.units[uid]);
+    const index = new Map(ids.map((uid, k) => [uid, k]));
+    let far = 0, sent = 0, timer = 0;
+    const send = (keepalive = false) => {
+      if (far <= sent + 0.004) return;
+      sent = far;
+      fetch('/api/papers/progress', { method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive,
+        body: JSON.stringify({ paper: PID, share: far }) }).catch(() => {});
+    };
+    const reached = (share) => { if (share > far) { far = share; clearTimeout(timer); timer = setTimeout(send, 2500); } };
+    let ticking = false;
+    addEventListener('scroll', () => {
+      if (ticking) return;
+      ticking = true;
+      setTimeout(() => {
+        ticking = false;
+        const at = S.here().unit;
+        if (at && index.has(at) && ids.length) reached((index.get(at) + 1) / ids.length);
+      }, 700);
+    }, { passive: true });
+    addEventListener('pagehide', () => send(true));
+
+    const end = h('section', 'tf-end');
+    end.setAttribute('aria-label', T().rd_end_title);
+    const docEl = document.getElementById('doc');
+    if (docEl) docEl.after(end);
+    const isDone = () => !!(window.DRApp && window.DRApp.isDone && window.DRApp.isDone());
+    function drawEnd() {
+      const t = T();
+      end.innerHTML = isDone()
+        ? `<p class="tf-end-done">✓ ${esc(t.rd_end_done)}</p><div class="tf-end-acts"><button type="button" data-end="undo">${esc(t.rd_end_undo)}</button></div>`
+        : `<h3>${esc(t.rd_end_title)}</h3><p>${esc(t.rd_end_sub)}</p><div class="tf-end-acts">` +
+          `<button type="button" class="primary" data-end="done">✓ ${esc(t.rd_end_mark)}</button>` +
+          `<button type="button" data-end="explain">${esc(t.rd_end_explain)}</button><button type="button" data-end="recall">${esc(t.rd_end_recall)}</button></div>`;
+    }
+    end.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-end]');
+      if (!b) return;
+      const act = b.dataset.end;
+      if (act === 'done' || act === 'undo') {
+        if (window.DRApp && window.DRApp.done) { b.disabled = true; window.DRApp.done(act === 'done'); }
+      } else open({ mode: act, scope: '' });
+    });
+    new IntersectionObserver((xs) => { if (xs.some((x) => x.isIntersecting)) { reached(1); drawEnd(); } }).observe(end);
+    document.addEventListener('tf-done', drawEnd);
+    document.addEventListener('tf-lang', drawEnd);
+    drawEnd();
+    setTimeout(drawEnd, 0);   // (once app.js, after this script, knows whether it is done)
+  }
+
   window.__study = { open, close, get mode() { return mode; }, listen: startListen, stopListen, get speaking() { return !!speaking; } };
 })();

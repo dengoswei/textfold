@@ -98,6 +98,9 @@
   POST /api/papers/restore    {papers: [ids]}: those deleted last back from papers/.trash, in their folders (the
                               reader's Undo); {papers: the list, folders, restored: [ids]}
   POST /api/papers/name       {paper, name}: what the reader calls it in the library ("": its own title again); the list
+  POST /api/papers/done       {paper | papers: [ids], done: true | false}: marked done (to the Archive), or back in the
+                              library's list (library.py); the list, each with "done" (when, or null) and "progress"
+  POST /api/papers/progress   {paper, share}: how far the reader has read it, 0 to 1 (only ever further); {progress}
   GET  /api/folders           the reader's folders (inside one another) and which document is in which (library.py)
   POST /api/folders           {op: new | rename | delete | nest | move, ...}: one change; the folders after it
   GET  /api/bridge             the ChatGPT bridge (127.0.0.1:10531): running and its models, or what starting it needs
@@ -1185,6 +1188,23 @@ def make_handler(jobs):
                             library.remember(pid, kept)
                             restored.append(pid)
                     return self.json({"papers": listed(), "folders": library.folders(), "restored": restored})
+                if u.path == "/api/papers/done":   # done: to the Archive; done false: back in the library's list
+                    try:
+                        pids = body["papers"] if isinstance(body.get("papers"), list) else [str(body.get("paper", ""))]
+                        if not all(isinstance(p, str) and store.valid_id(p) and (store.pdir(p) / "meta.json").exists() for p in pids):
+                            return self.json({"error": "no such paper"}, 404)
+                        library.done(pids, body.get("done", True) is not False)
+                    except ValueError as e:
+                        return self.json({"error": str(e)}, 400)
+                    return self.json(listed())
+                if u.path == "/api/papers/progress":   # how far the reader has read it (the reader, as it scrolls)
+                    pid = str(body.get("paper", ""))
+                    if not store.valid_id(pid) or not (store.pdir(pid) / "meta.json").exists():
+                        return self.json({"error": "no such paper"}, 404)
+                    try:
+                        return self.json({"progress": library.progress(pid, body.get("share", 0))})
+                    except (TypeError, ValueError) as e:
+                        return self.json({"error": str(e)}, 400)
                 if u.path == "/api/papers/name":
                     pid = str(body.get("paper", ""))
                     if not store.valid_id(pid) or not (store.pdir(pid) / "meta.json").exists():

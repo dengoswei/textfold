@@ -12,9 +12,14 @@ date), shown instead of its title; the title stays the document's own, and the n
 When a document came in is noted the first time the list shows it, from the oldest file in its folder (so one read
 before this was kept is dated as well); when it was opened, each time the reader shows it.
 
+Where the reader is with it: how far they have read (progress, the share of its paragraphs up to the furthest one they
+reached, 0 to 1), and when they marked it done (done). A document never opened is new; opened, it is being read; done,
+it leaves the library's list for the Archive, where it stays, searchable, until it is moved back.
+
     {"folders": [{"id": "f-3a9c01d2", "name": "Thesis"}, {"id": "f-77b0e415", "name": "Chapter 2", "parent": "f-3a9c01d2"}],
      "of": {"2512.24601": "f-77b0e415"}, "names": {"pdf-0123456789abcdef": "Smith 2024 review"},
-     "added": {"2512.24601": 1791000000.0}, "opened": {"2512.24601": 1792000000.0}}
+     "added": {"2512.24601": 1791000000.0}, "opened": {"2512.24601": 1792000000.0},
+     "progress": {"2512.24601": 0.62}, "done": {"2401.00001": 1792500000.0}}
 """
 import json
 import os
@@ -74,7 +79,8 @@ def load():
     names = d.get("names") if isinstance(d.get("names"), dict) else {}
     return {"folders": folders, "of": {p: f for p, f in of.items() if f in ids and store.valid_id(p)},
             "names": {p: n for p, n in names.items() if store.valid_id(p) and isinstance(n, str) and n.strip()},
-            "added": _times(d, "added"), "opened": _times(d, "opened")}
+            "added": _times(d, "added"), "opened": _times(d, "opened"), "done": _times(d, "done"),
+            "progress": {p: min(1.0, max(0.0, t)) for p, t in _times(d, "progress").items()}}
 
 
 def _save(d):
@@ -206,7 +212,8 @@ def stamp(papers):
         if new:
             d["added"].update(new)
             _save(d)
-    return [{**p, "added": d["added"][p["id"]], "opened": d["opened"].get(p["id"]),
+    return [{**p, "added": d["added"][p["id"]], "opened": d["opened"].get(p["id"]), "done": d["done"].get(p["id"]),
+             "progress": d["progress"].get(p["id"], 0.0),
              **({"name": d["names"][p["id"]]} if p["id"] in d["names"] else {})} for p in papers]
 
 
@@ -220,11 +227,39 @@ def opened(pid):
         _save(d)
 
 
+def done(pids, value=True):
+    """Documents marked done (they go to the Archive), or not (back in the library's list). The done after it."""
+    pids = _papers(pids)
+    with _lock:
+        d = load()
+        for p in pids:
+            if value:
+                d["done"][p] = d["done"].get(p) or time.time()
+            else:
+                d["done"].pop(p, None)
+        _save(d)
+        return d["done"]
+
+
+def progress(pid, share):
+    """How far the reader has read a document: the furthest share of its paragraphs reached (never less than before).
+    The share kept."""
+    if not store.valid_id(pid):
+        raise ValueError("no such document")
+    share = min(1.0, max(0.0, float(share)))
+    with _lock:
+        d = load()
+        if share > d["progress"].get(pid, 0.0) + 1e-3:
+            d["progress"][pid] = round(share, 3)
+            _save(d)
+        return d["progress"].get(pid, 0.0)
+
+
 def placement(pid):
     """A document's place in the library, changing nothing: {"of": folder, "names": name, "added": time, "opened":
-    time}, those it has (what forget takes away, to be kept with it in the trash before it is)."""
+    time, "done": time, "progress": share}, those it has (what forget takes away, to be kept with it in the trash before it is)."""
     d = load()
-    return {k: d[k][pid] for k in ("of", "names", "added", "opened") if pid in d[k]}
+    return {k: d[k][pid] for k in ("of", "names", "added", "opened", "done", "progress") if pid in d[k]}
 
 
 def forget(pid):
@@ -232,7 +267,7 @@ def forget(pid):
     What it had, to remember it by: {"of": folder, "names": name, "added": time, "opened": time}, those it had."""
     with _lock:
         d = load()
-        gone = {k: d[k].pop(pid) for k in ("of", "names", "added", "opened") if pid in d[k]}
+        gone = {k: d[k].pop(pid) for k in ("of", "names", "added", "opened", "done", "progress") if pid in d[k]}
         if gone:
             _save(d)
         return gone
@@ -246,7 +281,8 @@ def remember(pid, kept):
         d = load()
         ids = {f["id"] for f in d["folders"]}
         for k, ok in (("of", lambda v: v in ids), ("names", lambda v: isinstance(v, str) and v.strip()),
-                      ("added", lambda v: isinstance(v, (int, float))), ("opened", lambda v: isinstance(v, (int, float)))):
+                      ("added", lambda v: isinstance(v, (int, float))), ("opened", lambda v: isinstance(v, (int, float))),
+                      ("done", lambda v: isinstance(v, (int, float))), ("progress", lambda v: isinstance(v, (int, float)))):
             if k in kept and ok(kept[k]):
                 d[k][pid] = kept[k]
         _save(d)

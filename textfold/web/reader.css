@@ -1332,3 +1332,16 @@ html.focus.show-bottom footer.zoom, html.focus.show-bottom .chatbtn { transform:
 .sv-nblm { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .sv-nb { font: 600 12.5px var(--sans); color: var(--accent); background: var(--accent-soft); border: 0; border-radius: 999px; padding: 5px 12px; cursor: pointer; }
 .sv-nblm em { font: 12px/1.4 var(--sans); color: var(--muted); font-style: normal; }
+
+/* the end of the text (study.js): mark it done, or test oneself on it first */
+.tf-end { max-width: var(--col); margin: 28px auto 120px; padding: 18px 22px; box-sizing: border-box; border: 1px solid var(--line-2); border-radius: 14px;
+  background: var(--card); font: 14px/1.5 var(--sans); color: var(--ink-2); text-align: center; }
+.tf-end h3 { margin: 0 0 4px; font: 650 16px var(--sans); color: var(--ink); }
+.tf-end p { margin: 0 0 12px; }
+.tf-end .tf-end-done { margin: 0 0 8px; font-weight: 650; color: var(--r-result); }
+.tf-end-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.tf-end-acts button { font: 600 13px var(--sans); color: var(--ink-2); background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; cursor: pointer; }
+.tf-end-acts button:hover { border-color: var(--accent); color: var(--accent); }
+.tf-end-acts button.primary { background: var(--btn); color: var(--on-btn); border-color: transparent; }
+.tf-end-acts button.primary:hover { background: var(--btn-hover); color: var(--on-btn); }
+@media print { .tf-end { display: none !important; } }

@@ -113,6 +113,10 @@
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const FOLDED = 'textfold.folded';   // the folders shut, kept for next time
   const SORT = 'textfold.sort';       // the list's order: 'kind' (the default), 'added' (when it came in) or 'opened' (last)
+  // which list the sidebar shows: the library (what is being read, and what is new), or the Archive (what was marked
+  // done, latest first; library.py). A search finds a text in either
+  const SHELF = 'textfold.shelf';
+  let shelf = store.get(SHELF) === 'archive' ? 'archive' : 'library';
   const folded = new Set((store.get(FOLDED) || '').split(' ').filter(Boolean));
   let jobs = BOOT.jobs || [];
   let modelName = BOOT.model || '';       // the model generations use, as the settings name it
@@ -178,10 +182,14 @@
       const unfinished = !j && !p.langs.length && !p.pending;   // stopped (or failed) before its first language: a click goes on with it
       // a summary of the reader's notes (the notes page, summary.py): its own mark, and when it was made for its id
       const sum = p.summary, said = sum && T.sb_summary.replace('{when}', (sum.made || '').slice(5));
+      // where the reader is with it: new (never opened), how far it is read, or the day it was done
+      const isNew = !j && !unfinished && !p.opened && !p.done && !sum, far = Math.round(100 * (p.progress || 0));
+      const state = j || unfinished || sum ? '' : p.done ? `<span class="sb-stage sb-doneat">✓ ${esc(T.rd_done_on.replace('{when}', dayName(p.done)))}</span>`
+        : far > 0 && far < 100 ? `<span class="sb-read" title="${esc(T.rd_read.replace('{p}', far))}"><i style="width:${far}%"></i></span>` : '';
       return `<div class="sb-row${chosen.has(p.id) ? ' chosen' : ''}" data-pid="${p.id}" data-q="${esc(hay(p))}"><a class="sb-item${active ? ' active' : ''}${unfinished ? ' unfinished' : ''}${sum ? ' sb-sum' : ''}" href="${unfinished ? '#' : `/p/${p.id}?lang=${pick(p)}`}"${unfinished ? ` data-resume="${p.id}"` : ''} title="${esc(p.title)}">
-        <span class="sb-t">${sum ? NOTES.replace('<svg ', '<svg class="sb-ico" ') : ''}${esc(title)}</span><span class="sb-m">${sum ? `<span class="sb-id">${esc(said)}</span>`
+        <span class="sb-t">${isNew ? `<i class="sb-new" title="${esc(T.rd_new)}"></i>` : ''}${sum ? NOTES.replace('<svg ', '<svg class="sb-ico" ') : ''}${esc(title)}</span><span class="sb-m">${sum ? `<span class="sb-id">${esc(said)}</span>`
           : `<span class="sb-id">${p.id}</span><span class="sb-langs">${langs}</span>`}</span>
-        ${j ? progress(j, T) : unfinished ? `<span class="sb-stage">${esc(T.unfinished)}</span>` : ''}</a>` +
+        ${j ? progress(j, T) : unfinished ? `<span class="sb-stage">${esc(T.unfinished)}</span>` : state}</a>` +
         (j ? stopBtn(j, T) : chosen.size ? '<span class="sb-check" aria-hidden="true"></span>'
           : `<button type="button" class="sb-del" data-del="${p.id}" title="${esc(T.del_paper)}" aria-label="${esc(T.del_paper)}">×</button>`) + '</div>';
     };
@@ -191,7 +199,8 @@
     // by kind, or by when each came in or was last opened (one never opened: when it came in), newest first, in
     // folders too; by kind, in the server's order (the latest layer first)
     const order = sortOrder(), when = (p) => (order === 'opened' ? p.opened || p.added : p.added) || p.updated;
-    const docs = order === 'kind' ? papers : [...papers].sort((a, b) => when(b) - when(a));
+    const shelved = papers.filter((p) => !p.done), done = papers.filter((p) => p.done).sort((a, b) => b.done - a.done);
+    const docs = order === 'kind' ? shelved : [...shelved].sort((a, b) => when(b) - when(a));
     // the reader's folders first (inside one another; a document in one at most), then the documents in none
     const fs = folders.folders, loose = docs.filter((p) => !folders.of[p.id]);
     const today = new Date().setHours(0, 0, 0, 0);
@@ -215,9 +224,17 @@
     const kinds = groups.length > 1 || fs.length
       ? groups.map(([name, ps]) => `<div class="sb-group">${esc(name)}</div>${ps.map(item).join('')}`).join('')
       : loose.map(item).join('');
-    const listed_ = papers.length || fs.length || editing
+    // the Archive: what was done, by when (today, this week...); in the library's list, found only by a search
+    const doneWhen = (p) => { const at = p.done * 1000; return at >= today ? 0 : Date.now() - at < 7 * 864e5 ? 1 : Date.now() - at < 30 * 864e5 ? 2 : 3; };
+    const archive = done.length
+      ? [[0, T.d_today], [1, T.d_week], [2, T.d_month], [3, T.d_older]].map(([k, name]) => [name, done.filter((p) => doneWhen(p) === k)])
+        .filter(([, ps]) => ps.length).map(([name, ps]) => `<div class="sb-group">${esc(name)}</div>${ps.map(item).join('')}`).join('') + `<div class="sb-nomatch" hidden>${esc(T.sb_nomatch)}</div>`
+      : `<div class="sb-empty">${esc(T.rd_archive_empty)}</div>`;
+    const listed_ = shelf === 'archive' ? archive : papers.length || fs.length || editing
       ? fresh(null) + kidsOf(null).map(folder).join('') +
-        (fs.length ? `<div class="sb-out">${esc(T.f_out)}</div>` : '') + `<div class="sb-loose">${kinds}</div><div class="sb-nomatch" hidden>${esc(T.sb_nomatch)}</div>`
+        (fs.length ? `<div class="sb-out">${esc(T.f_out)}</div>` : '') + `<div class="sb-loose">${kinds}</div>` +
+        (done.length ? `<div class="sb-archfound"><div class="sb-group">${esc(T.rd_archive)}</div>${done.map(item).join('')}</div>` : '') +
+        `<div class="sb-nomatch" hidden>${esc(T.sb_nomatch)}</div>`
       : '';
     const pend = (j) => `<div class="sb-row" data-q="${esc(fold(`${jobName(j, T)} ${j.pid}`))}"><div class="sb-item pending"><span class="sb-t">${esc(jobName(j, T))}</span>` +
       `<span class="sb-m"><span class="sb-id">${j.pid}</span></span>${progress(j, T)}</div>${stopBtn(j, T)}</div>`;
@@ -234,9 +251,11 @@
       </div>
       <div class="sb-find"><input type="search" class="sb-q" value="${esc(sbQuery)}" placeholder="${esc(T.sb_search)}" aria-label="${esc(T.sb_search)}" autocomplete="off" spellcheck="false">` +
         `<button type="button" class="sb-newf" title="${esc(T.f_new)}" aria-label="${esc(T.f_new)}">${FOLDER_NEW}</button></div>
-      <div class="sb-order" role="radiogroup" aria-label="${esc(T.sort_label)}">${['kind', 'added', 'opened'].map((o) =>
-        `<button type="button" role="radio" aria-checked="${o === order}" data-sort="${o}" title="${esc(T[`sort_${o}`])}">${esc(T[`by_${o}`])}</button>`).join('')}</div>
-      ${groups.length > 1 || fs.length ? '' : `<div class="sb-label">${esc(groups.length ? groups[0][0] : T.papers)}</div>`}
+      <div class="sb-order sb-shelf" role="radiogroup" aria-label="${esc(T.rd_library)}">${[['library', T.rd_library, shelved.length, T.rd_tab_tip], ['archive', T.rd_archive, done.length, T.rd_arch_tip]].map(([k, name, n, tip]) =>
+        `<button type="button" role="radio" aria-checked="${k === shelf}" data-shelf="${k}" title="${esc(tip)}">${esc(name)}<span class="sb-shn">${n}</span></button>`).join('')}</div>
+      ${shelf === 'archive' ? '' : `<div class="sb-order" role="radiogroup" aria-label="${esc(T.sort_label)}">${['kind', 'added', 'opened'].map((o) =>
+        `<button type="button" role="radio" aria-checked="${o === order}" data-sort="${o}" title="${esc(T[`sort_${o}`])}">${esc(T[`by_${o}`])}</button>`).join('')}</div>`}
+      ${shelf === 'archive' || groups.length > 1 || fs.length ? '' : `<div class="sb-label">${esc(groups.length ? groups[0][0] : T.papers)}</div>`}
       <nav class="sb-list${chosen.size ? ' choosing' : ''}">${pending.map(pend).join('')}${listed_ || (pending.length ? '' : `<div class="sb-empty">${esc(T.empty)}</div>`)}</nav>
       ${chosen.size ? `<div class="sb-chosen" role="toolbar" aria-label="${esc(T.sel_n.replace('{n}', chosen.size))}" title="${esc(selTip(T))}">` +
         `<span class="sb-cn">${esc(T.sel_n.replace('{n}', chosen.size))}</span><button type="button" class="sb-cmove">${esc(T.sel_move)}</button>` +
@@ -504,6 +523,14 @@
     if (!p.name && (own || !name)) { renderSidebar(); return; }
     await nameDoc(pid, own ? '' : name);
   }
+  // done (to the Archive), or back in the library's list; the reader of that text is told (its end card follows)
+  async function markDone(ids, done = true) {
+    try { papers = await api('/api/papers/done', { papers: ids, done }); }
+    catch (err) { alert(err.message); return; }
+    renderSidebar();
+    if (PAPER && ids.includes(PAPER.id)) document.dispatchEvent(new CustomEvent('tf-done', { detail: { done } }));
+  }
+  const dayName = (secs) => new Intl.DateTimeFormat(I18N.htmlLang(uiLang), { month: 'short', day: 'numeric' }).format(secs * 1000);
   async function nameDoc(pid, name) {
     try { papers = await api('/api/papers/name', { paper: pid, name }); }
     catch (err) { alert(err.message); }
@@ -565,6 +592,7 @@
       `<button type="button" role="menuitem" data-act="new">${FOLDER_NEW}<span class="sb-mname">${esc(T.f_new)}…</span></button>` +
       `<div class="sb-msep" role="separator"></div>` +
       (chosen.has(pid) ? '' : `<button type="button" role="menuitem" data-act="pick" title="${esc(selTip(T))}">${esc(T.sel_pick)}</button>`) +
+      `<button type="button" role="menuitem" data-act="done">${esc(p && p.done ? T.rd_unmark : T.rd_mark)}</button>` +
       `<button type="button" role="menuitem" data-act="rename">${esc(T.f_rename)}</button>` +
       (p && p.name ? `<button type="button" role="menuitem" data-act="unname">${esc(T.d_unname)}</button>` : '') +
       `<button type="button" role="menuitem" class="danger" data-act="delete">${esc(T.del_paper)}</button>`,
@@ -572,6 +600,7 @@
       if (a.dataset.act === 'new') editName('new', pid);
       else if (a.dataset.act === 'pick') { chosen.add(pid); chosenAt = pid; renderSidebar(); }
       else if (a.dataset.act === 'rename') editDocName(pid);
+      else if (a.dataset.act === 'done') markDone([pid], !(p && p.done));
       else if (a.dataset.act === 'unname') nameDoc(pid, '');
       else if (a.dataset.act === 'delete') deletePaper(pid);
       else if ((a.dataset.to || null) !== here) moveTo(pid, a.dataset.to || null);
@@ -585,9 +614,13 @@
     showMenu(btn, (fs ? `<div class="sb-mlabel">${esc(T.f_move_to)}</div>${fs}` : '') +
       ([...ins].some(Boolean) ? `<button type="button" role="menuitem" data-to="">${esc(T.f_take_out)}</button>` : '') +
       `<button type="button" role="menuitem" data-act="new">${FOLDER_NEW}<span class="sb-mname">${esc(T.f_new)}…</span></button>` +
-      `<div class="sb-msep" role="separator"></div><button type="button" role="menuitem" class="danger" data-act="delete">${esc(T.sel_del_n.replace('{n}', ids.length))}</button>`,
+      `<div class="sb-msep" role="separator"></div>` +
+      (ids.some((id) => !(papers.find((x) => x.id === id) || {}).done) ? `<button type="button" role="menuitem" data-act="done">${esc(T.rd_mark_n.replace('{n}', ids.length))}</button>`
+        : `<button type="button" role="menuitem" data-act="undone">${esc(T.rd_unmark_n.replace('{n}', ids.length))}</button>`) +
+      `<button type="button" role="menuitem" class="danger" data-act="delete">${esc(T.sel_del_n.replace('{n}', ids.length))}</button>`,
     (a) => {
       if (a.dataset.act === 'new') editName('new', ids);
+      else if (a.dataset.act === 'done' || a.dataset.act === 'undone') { markDone(ids, a.dataset.act === 'done'); clearChosen(); }
       else if (a.dataset.act === 'delete') deleteChosen(ids);
       else if ((a.dataset.to || null) !== all) moveTo(ids, a.dataset.to || null);
     }, at);
@@ -672,6 +705,7 @@
     else if (b.matches('.sb-cdel')) deleteChosen([...chosen]);
     else if (b.matches('.sb-cx')) clearChosen();
     else if (b.matches('.sb-order [data-sort]')) { store.set(SORT, b.dataset.sort); renderSidebar(); }
+    else if (b.matches('.sb-shelf [data-shelf]')) { shelf = b.dataset.shelf; store.set(SHELF, shelf); chosen.clear(); renderSidebar(); }
     else if (b.matches('.sb-fhead')) {   // shut, or open again
       const id = b.closest('.sb-folder').dataset.folder;
       if (folded.has(id)) folded.delete(id); else folded.add(id);
@@ -1489,6 +1523,9 @@
       submit(PAPER.id, lang, false, update).catch(update.fail);
     }
     window.DRApp = {
+      // this text marked done (to the Archive) or not, from the end of the text (reader.js); and whether it is
+      done(value = true) { return markDone([PAPER.id], value); },
+      isDone() { const p = papers.find((x) => x.id === PAPER.id); return !!(p && p.done); },
       onLang(lang, readerLang) {   // (readerLang: the reader's language, which a switch of the paper's moves)
         if (readerLang && readerLang !== readLang && READ[readerLang]) { readLang = readerLang; uiLang = I18N.uiFor(readerLang); tellLang(readerLang); }
         renderSidebar();

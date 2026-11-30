@@ -221,7 +221,9 @@ def _call(prompt, schema, model, cache_dir: Path, force=False, timeout=900, syst
     if note:
         rec["note"] = note
     # written beside it and moved onto its name: a process that dies here leaves a .tmp, never half a reply to read back
-    half = f.with_name(f.name + ".tmp")
+    # (a name of its own per writer: two threads making the same call at once each move their own reply, where one
+    # .tmp shared between them was moved by the first and missing for the second)
+    half = f.with_name(f"{f.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     half.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(half, f)
     return {**rec, "file": str(f)}, False

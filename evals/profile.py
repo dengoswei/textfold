@@ -105,14 +105,14 @@ def plan(a):
         q = plain(doc["units"][mid]["toks"], doc["atoms"])[:60]
         passage = {"id": "n-plan", "anchor": {"unit": mid, "level": 4, "quote": {"exact": q}}}
         asks += [("ask passage", notes.prompt(doc, passage, "What does this mean?", "en")[0])]
-        asks += [("ask passage (long path)", notes.prompt(doc, passage, "What does this mean?", "en", full=False)[0])]
+        asks += [("ask passage (map, first call)", notes.prompt(doc, passage, "What does this mean?", "en", full=False)[0])]
     whole = {"id": "n-plan", "anchor": {"on": "paper", "level": 4}}
     asks += [("ask whole text", notes.prompt(doc, whole, "What is the main finding?", "en")[0]),
-             ("ask whole text (long path)", notes.prompt(doc, whole, "What is the main finding?", "en", full=False)[0])]
+             ("ask whole text (map, first call)", notes.prompt(doc, whole, "What is the main finding?", "en", full=False)[0])]
     full_head = kinds.adapt(notes.FULL_HEAD, meta)
     for name, p in asks:
         rows.append({"task": name, "calls": 1, "prompt_sum": tok(p) + tok(notes.SYSTEM_ASK), "prompt_max": tok(p) + tok(notes.SYSTEM_ASK),
-                     "reply_sum": 250, "note": "the text in full" if full_head in p else "outline, points and passages"})
+                     "reply_sum": 250, "note": "the text in full" if full_head in p else "the map, the paragraphs around, passages; a second call for more"})
 
     text_tokens = tok("\n".join(plain(u["toks"], doc["atoms"]) for u in doc["units"].values()))
     for r in rows:

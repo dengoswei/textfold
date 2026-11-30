@@ -33,7 +33,7 @@ Every feature goes through `llm.call(prompt, schema, spec, cache_dir, force, tim
 | a section's own line (`ladder-section`) | `ladder.section_prompt` | a section asked in parts | one per such section | title, abstract, outline, the units' takeaways | section takeaway and topic | as above |
 | **Argument links** (`links`) | `links.prompt_for`, `build` | after the fold | one (parts of 400 units for a book) | every unit as `U12 §3 [role] takeaway` | links: from, to, supports / builds_on / qualifies / explains | adjacent pairs, more than 3 from one unit, and units outside a part are dropped; an optional extra, so a failure leaves a gap and the levels are kept |
 | **Translation** (`translate`, `translate-titles`, `translate-relevel`) | `translate.prompt_for`, `_titles`, `relevel_prompt` | a text read in another language | per section, in parts of about 6,500 characters; one call for bare titles; one per corrected paragraph set | sentences with atoms marked `⟦a12 …⟧`, the paragraph's levels, outline | sentences, takeaway, reason, topic per unit; section title and lines; paper title | atoms restored; levels aligned again; gaps filled later; the reader's corrections applied and their levels re-asked |
-| **Ask** about a passage, a section or the whole text (`ask`) | `notes.prompt`, `ask` | the reader asks | one per question (the last 6 turns go along) | **the text in full** with paragraphs numbered, when it is at most `FULL_TOKENS` (60k); else the **long path**: title, opening, a line per section, the selection's paragraph (or a section's points, or every paragraph's point for the whole text), and 5 (8 for the whole text) passages by IDF over the question's words; then where the reader is and at which level, the selection, earlier turns, the rules (cite `[[n]]`, mark own inference `[[?]]`, 120/200 words) | answer, one-sentence takeaway, two next questions | numbers turned into paragraph ids; an id written out in full becomes `§n`; `[[!n]]` for a number that names nothing; a model that says the text is too long gets the long path at once |
+| **Ask** about a passage, a section or the whole text (`ask`) | `notes.prompt`, `ask`, `wanted`, `open_more` | the reader asks | one, or two from the map (the last 6 turns go along) | by the settings' context (`lean`, `auto`, `full`): **the text in full**, paragraphs numbered, when it is at most `FULL_TOKENS` (20k; `full`: up to `FULL_MOST`, 60k); else its **map**: the abstract, every section's summary and every paragraph's point, numbered (at most 15k tokens), then in the authors' words the selected paragraph and the two either side (or the selected section's, 6k at most), 5 (8) passages by IDF over the question's words, and the paragraphs the last answer cited; then where the reader is and at which level, the selection, earlier turns, the rules (cite `[[n]]`, own inference `[[?]]`, 120/200 words) | answer, one-sentence takeaway, two next questions; from the map also `need`: paragraphs or sections it wants in the authors' words | from the map, the paragraphs it asked for or cited unread are given in a second call (12k tokens at most, once); numbers turned into paragraph ids; an id written out in full becomes `§n`; `[[!n]]` for a number that names nothing; a model that says the text is too long gets the map at once |
 | Ask with the web | the same, `tools` | the switch beside the question (agents only) | 1, up to 15 min | the same plus the web rule (`notes.TOOLS`) | the same, outside claims `[[?]]` with links | kept apart in the cache |
 | Ask with a Codex skill | `codex_skills.answer` | `/` menu in the composer (this branch) | 1 | the same prompt, `$skill` first, through app-server | the same | not cached; `off` effort is sent as `low` |
 | **Reading record** (learning): ask, overview, a piece from a template (`record-ask`, `record-digest`, `record-compose`) | `record.ask`, `digest`, `compose` | the notes page, over notes picked across the library | 1 | every text the notes are on with a line per section, every note numbered (passage, paragraph, what the reader wrote, questions and answers) | answer or overview or parts, citing `[n]` notes and `[T1.3]` sections | citations that name nothing are dropped; kept as a document in the library, and as Markdown for Obsidian |
@@ -51,7 +51,7 @@ Every feature goes through `llm.call(prompt, schema, spec, cache_dir, force, tim
 | links | 1 | 2,242 | 2,242 |
 | translate zh | 21 | 28,964 | 2,049 |
 | ask about a passage (text in full) | 1 | 9,881 | |
-| ask about a passage (long path) | 1 | 2,834 | |
+| ask about a passage (map, first call) | 1 | 4,300 | |
 
 One generation in its own language plus one translation is 43 calls and about 66k prompt tokens, 7.8× the text.
 The fold alone sends 4× the text, because every section repeats the title, abstract, outline and about 700 tokens of
@@ -70,41 +70,52 @@ Through Claude Code (`claude -p`), from the `TEXTFOLD_PROFILE` log of the runs b
 
 ### The Ask bench
 
-Built-in set (16 questions, one sample each). Haiku answers through Claude Code, Sonnet judges; the texts are short,
-so `current` always gives the text in full:
+**Before the map** (the Ask of `fd851e8`: the text in full up to 60k tokens, else an outline, the opening and five
+passages). Built-in set, 16 questions × 3 samples, Haiku answering through Claude Code, Sonnet judging. The texts are
+short, so `current` always gives the text in full:
 
-| variant | score | unanswerable → says so | grounded | lang ok | prompt tokens |
+| variant | score ± se | unanswerable → says so | grounded | lang ok | prompt tokens |
 |---|---|---|---|---|---|
-| current | 1.00 | 1.00 | 0.97 | 0.94 | 1,191 |
-| retrieval | 0.97 | 1.00 | 0.97 | 0.94 | 1,370 |
-| retrieval-dedup | 0.94 | 1.00 | 1.00 | 1.00 | 1,300 |
-| local | 0.78 | 1.00 | 0.69 | 1.00 | 1,127 |
+| current | 0.99 ± 0.01 | 1.00 | 0.96 | 0.96 | 1,191 |
+| lang-explicit | 0.97 ± 0.03 | 1.00 | 1.00 | **1.00** | 1,202 |
+| long path (outline, opening, 5 passages) | 0.97 ± 0.03 | 1.00 | 0.93 | 0.98 | 1,370 |
+| long path, the opening numbered | 0.96 ± 0.03 | 1.00 | 0.92 | 0.98 | 1,301 |
+| outline and the selection only, one sample | 0.78 | 1.00 | 0.69 | 1.00 | 1,127 |
 
-The text in full is the best context here, and it costs no more tokens than the long path for a short text. Taking
-the passages away (`local`) costs most on questions whose answer is far from the selection (far 0.50 against 1.00) and
-on a question in another language than the text's (0.00). Every variant said so on the three questions the text
-leaves open, including the trap ("why is it harder in the rain?", where the text only says that it is). With 16
-questions, one wrong answer moves the score 0.06, so differences under about 0.1 are noise; use `--repeat` and a
-QASPER slice before acting on them.
+Haiku nearly saturates this set: the scores are all within noise of one another, except where the passages are taken
+away (far from the selection 0.50 against 1.00, a question in another language 0.00). Every variant said so on all
+three questions the text leaves open, the trap included ("why is it harder in the rain?", where the text says only
+that it is). The set is a regression guard: it catches a change that breaks grounding, abstaining or language, but it
+is too easy to tell good contexts apart. QASPER is for that. What it did show:
+
+- **Language**: the English question about the Chinese report was answered in Chinese in 6 of 13 samples without
+  `lang-explicit`, and in 0 of 3 with it. The judge gave those answers full marks, since it grades content, so `lang
+  ok` is what catches this.
+- **A gold answer can be the error.** Nearly every variant scored 0.5 on "does it raise costs?". The text gives no
+  money costs, only +12% truck mileage, so "costs are not stated, but mileage rose 12%" was the more careful answer.
+  The gold answer is corrected. Read the rows behind a low score before blaming the prompt.
+
+**On QASPER, with the map**: a run is under way; see `evals/README.md` to reproduce it.
 
 ## Issues and opportunities
 
 Each item says how it was found and how to check a fix (a variant to run against `current`).
 
-1. **An answer in the text's language to a question in another one.** On the built-in set, Haiku answered the
-   English question about the Chinese report in Chinese in 2 of 4 variants, including `current`. The prompt says
-   "Answer in the language the question is written in" and never names that language. The fix to measure is
-   `lang-explicit`: the code names the language when the script shows it (CJK, or Latin against a CJK text).
-2. **On the long path, the opening cannot be cited.** The abstract is given as an unnumbered `Opening:`, and its
-   paragraphs are numbered only when retrieval happens to return them as passages. One answer said outright
-   that a figure "is in no numbered paragraph". Removing those duplicate passages (`retrieval-dedup`) made it worse,
-   because they were the only citable copy. The fix to measure is `retrieval-numbered-opening`. It matters for every
-   text over 60k tokens, which means books and long reports.
-3. **On the long path, a fact outside a paragraph's key sentence is invisible unless retrieval finds it.** Each
-   paragraph is shown as its point (its takeaway, or its first sentence when the text is not folded). "A
-   cross-encoder of 110 million parameters", a second sentence, was answered as "not given". Retrieval is lexical
-   (IDF over word bags), so a Chinese question about an English text shares no words with it. Candidates: retrieve
-   over the paragraphs' translations and their levels as well, or let a cheap model rerank a larger candidate set.
+1. **An answer in the text's language to a question in another one.** Haiku answered the English question about the
+   Chinese report in Chinese in 6 of 13 samples. The prompt says "Answer in the language the question is written
+   in" and never names that language. `lang-explicit`, where the code names the language when the script shows it
+   (CJK, or Latin against a CJK text), answered in English in 3 of 3 at the same score. This is the cheapest fix
+   here: one sentence, about 30 prompt tokens, in `notes._rules`.
+2. **Before the map, the opening of a long text could not be cited.** The abstract was given as an unnumbered
+   `Opening:`, and one answer said outright that a figure "is in no numbered paragraph". The map
+   (`4b14921`, `f2d76f8`, merged on this branch) numbers every paragraph, the abstract's included, and counts the opening
+   as given. This is fixed; the bench's `lean` variants check it stays so.
+3. **A fact outside a paragraph's key sentence is invisible from the map unless the model asks for it.** "A
+   cross-encoder of 110 million parameters", a second sentence, was answered as "not given" when only the points were
+   shown. The map's second call (`need`) is the remedy, and `lean-one-call` against `lean` measures what it buys.
+   Retrieval stays lexical (IDF over word bags), so a Chinese question about an English text shares no words with it
+   and finds no passages. `lean-no-passages` shows how much the passages still add once the model can ask; if little,
+   cross-lingual retrieval is not worth building.
 4. **The fold's prompts share little prefix.** A fold call averages about 1,525 tokens, but only about 285 (19%) are
    identical across a paper's calls. The outline's `▶` marks each section differently, and the fixed rules come after
    the section's units. Providers that cache prompt prefixes automatically (OpenAI from 1,024 tokens, DeepSeek)

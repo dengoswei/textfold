@@ -31,6 +31,8 @@ def fake_once(prompt, schema, spec, timeout, system):
         return {"verdict": "correct", "abstained": False, "grounded": "yes", "reason": "ok"}, 0.001
     if keys == {"answer", "takeaway", "next"}:
         return {"answer": "It says so [[1]]. Mine [[?]]. Wrong [[999]].", "takeaway": "It says so.", "next": ["a?", "b?"]}, 0.002
+    if keys == {"answer", "takeaway", "next", "need"}:   # (from the map: it asks for a section's words)
+        return {"answer": "Not sure yet [[?]].", "takeaway": "Not sure.", "next": ["a?", "b?"], "need": ["§2", "§7", "§8", "§9"]}, 0.001
     return {}, None
 
 
@@ -59,6 +61,27 @@ class Profile(unittest.TestCase):
         self.assertIn("boom", rows[2]["error"])
         self.assertGreater(rows[0]["reply_tokens"], 0)
 
+    def test_the_same_call_made_twice_at_once_is_kept_by_both(self):
+        import threading
+        gate, real = threading.Barrier(2), os.replace
+
+        def replace(a, b):   # (both replies written, then both moved: the order that lost one)
+            gate.wait(timeout=5)
+            real(a, b)
+        errors = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(llm, "_once", fake_once), \
+                mock.patch.object(llm.os, "replace", replace):
+            def one():
+                try:
+                    llm.call("Same?", notes.ASK_SCHEMA, SPEC, Path(tmp), system="S")
+                except Exception as e:   # noqa: BLE001
+                    errors.append(e)
+            ts = [threading.Thread(target=one) for _ in range(2)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            self.assertEqual(errors, [])
+            self.assertEqual([p.suffix for p in Path(tmp).iterdir()], [".json"])
+
     def test_without_the_variable_nothing_is_written(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(llm, "_once", fake_once), \
                 mock.patch.dict(os.environ, {}, clear=False):
@@ -82,7 +105,7 @@ class Bench(unittest.TestCase):
         os.environ.pop("TEXTFOLD_PROFILE", None)
 
     def args(self, **kw):
-        a = dict(data=str(DATA), variants="current,local", model="claude/claude-code/haiku", judge=None, fold=None, tags=None,
+        a = dict(data=str(DATA), variants="current,lean", model="claude/claude-code/haiku", judge=None, fold=None, tags=None,
                  items=None, limit=None, repeat=1, jobs=2, timeout=60, force=False, dry_run=False, name="t", work=str(self.work))
         return argparse.Namespace(**{**a, **kw})
 
@@ -97,16 +120,23 @@ class Bench(unittest.TestCase):
             if not it["gold"]["unanswerable"]:
                 self.assertEqual(len(dataset.evidence_units(doc, it)), len(it["gold"]["evidence"]), it["id"])
             for name, fn in ask_variants.VARIANTS.items():
-                text, nums, system = fn(doc, note, it["question"], "en")
-                self.assertIn(it["question"], text, (it["id"], name))
-                self.assertTrue(nums and system, (it["id"], name))
+                asked = fn(doc, note, it["question"], "en")
+                self.assertIn(it["question"], asked.text, (it["id"], name))
+                self.assertTrue(asked.nums and asked.system, (it["id"], name))
+                self.assertEqual(bool(asked.plan.get("map")), name.startswith("lean"), (it["id"], name))
         bcs = docs["bcs"]
         whole = {"id": "n-x", "anchor": {"on": "paper", "level": 4}}
-        self.assertNotIn("one line per section", ask_variants.VARIANTS["full-no-outline"](bcs, whole, "What?", "en")[0])
-        opening = {u for c in bcs["chunks"] if c["id"] == "abstract" for u in c["units"]}
-        text, nums, _ = ask_variants.VARIANTS["retrieval-dedup"](bcs, whole, "BCS LongReports exact-match tokens", "en")
-        passages = text.split("share words with the question:")[1].split("The question:")[0]
-        self.assertFalse(any(f"[{n}]" in passages for n, uid in nums.items() if uid in opening))
+        self.assertNotIn("one line per section", ask_variants.VARIANTS["full-no-outline"](bcs, whole, "What?", "en").text)
+        self.assertIn("(none)", ask_variants.VARIANTS["lean-no-passages"](bcs, whole, "BCS LongReports", "en").text)
+
+    def test_from_the_map_a_second_call_gives_what_the_first_asked_for(self):
+        with mock.patch.object(llm, "_once", fake_once):
+            out = ask.run(self.args(limit=2, variants="lean,lean-one-call"))
+        rows = {r["variant"]: r for r in map(json.loads, (out / "results.jsonl").read_text().splitlines()) if r["item"] == "bcs-far-limit"}
+        self.assertEqual((rows["lean"]["calls"], rows["lean"]["need"]), (2, 4))
+        self.assertIn("It says so", rows["lean"]["answer"])          # (the second call's answer)
+        self.assertEqual(rows["lean-one-call"]["calls"], 1)
+        self.assertIn("Not sure yet", rows["lean-one-call"]["answer"])
 
     def test_a_run_asks_scores_judges_and_sums_up(self):
         with mock.patch.object(llm, "_once", fake_once):
@@ -118,7 +148,7 @@ class Bench(unittest.TestCase):
         self.assertEqual((r["bad_cites"], r["unsure"], r["score"]), (1, 1, 1.0))
         self.assertTrue(r["cites"])
         summary = json.loads((out / "summary.json").read_text())
-        self.assertEqual([v["variant"] for v in summary["variants"]], ["current", "local"])
+        self.assertEqual([v["variant"] for v in summary["variants"]], ["current", "lean"])
         self.assertEqual(summary["paired"][0]["vs"], "current")
         self.assertTrue((out / "summary.md").exists() and list((out / "prompts").iterdir()))
         with mock.patch.object(llm, "_once", side_effect=AssertionError("asked again")):   # (answers kept: nothing asked)

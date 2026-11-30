@@ -34,9 +34,9 @@ python3 -m evals profile plan paper.md --lang zh --price-in 3 --price-out 15
 
 ```bash
 # what each variant sends, measured, nothing asked
-python3 -m evals ask run --dry-run --variants current,retrieval,local
+python3 -m evals ask run --dry-run --variants current,lean,lean-no-passages
 # asked and scored: a fast model answers, a stronger one grades against the gold answers
-python3 -m evals ask run --variants current,retrieval,retrieval-numbered-opening \
+python3 -m evals ask run --variants current,lean,lean-one-call,lang-explicit \
     --model claude/claude-code/haiku --judge claude/claude-code/sonnet --repeat 3
 python3 -m evals ask report out/evals/runs/<run>            # the summary again
 python3 -m evals ask compare out/evals/runs/<a> out/evals/runs/<b>
@@ -55,18 +55,20 @@ A run writes `out/evals/runs/<time>-<name>/` with:
 
 ### Variants
 
-A variant is a function in `evals/ask_variants.py` that turns (document, note, question, language) into the prompt,
-its paragraph numbers and the system prompt. `current` is what TextFold ships (`notes.prompt`); each of the others
+A variant is a function in `evals/ask_variants.py` that turns (document, note, question, language) into what is
+asked: the prompt, its paragraph numbers, the system prompt, and whether it is the map's. A prompt from the map is
+answered as `notes.ask` answers it: the first call may ask for paragraphs (`need`), and a second call gives their words.
+`current` is what TextFold ships with the default settings (`notes.prompt`, context `auto`); each of the others
 changes one thing:
 
 | variant | what it changes |
 |---|---|
-| `current` | nothing: the whole text first when it fits `FULL_TOKENS`, else the long-text path |
-| `retrieval` | the long-text path for every text: opening, a line per section, the selection's paragraph, 5 (8) passages found by the question's words |
-| `retrieval-k16` | the same, with 16 passages |
-| `retrieval-dedup` | the same, never the opening again as a passage |
-| `retrieval-numbered-opening` | the same, with the opening's paragraphs numbered so they can be cited |
-| `local` | no text in full and no passages: the selection's paragraph and the outline only |
+| `current` | nothing (context `auto`): the whole text first when it fits `FULL_TOKENS` (20k), else its map |
+| `lean` | the map for every text (context `lean`): every section's summary and paragraph's point, the selection and the two paragraphs either side, passages by the question's words, a second call for what it asks for |
+| `full` | the whole text whenever it fits `FULL_MOST` (60k) (context `full`) |
+| `lean-one-call` | the map, with no second call: what `need` adds |
+| `lean-k16` | the map with 16 passages, not 5 (8) |
+| `lean-no-passages` | the map with no passages by the question's words: what lexical retrieval adds when the model can ask |
 | `full-no-outline` | the whole text, without the model's line per section |
 | `full-question-first` | the whole text after the question (no shared prefix for a provider's cache) |
 | `lang-explicit` | as shipped, with the question's language named outright when its script shows it |
@@ -90,7 +92,7 @@ the built-in set and on a QASPER slice, make the change in `notes.py` and run `c
 | `bad cites` | | citations that name no paragraph given (`[[!n]]` in the reader) |
 | `[[?]]` | | statements marked as the model's own |
 | `too long`, `lang ok` | | over the word limit (not counted for CJK); answered in the question's script |
-| `prompt tok`, `full text`, `s p50/p95`, `$` | | what it took |
+| `prompt tok`, `full text`, `2nd call`, `s p50/p95`, `$` | | what it took (both calls' prompts, when there are two); `2nd call` is the share of answers from the map that asked for more |
 
 ### Eval sets
 
@@ -108,12 +110,13 @@ the built-in set and on a QASPER slice, make the change in `notes.py` and run `c
   python3 -m evals qasper --download
   python3 -m evals qasper out/evals/qasper/qasper-dev-v0.3.json --papers 10 --per-paper 3
   python3 -m evals ask run --data out/evals/data/qasper-qasper-dev-v0.3-10.json --fold claude/claude-code/haiku \
-      --variants current,retrieval --model ... --judge ...
+      --variants current,lean,lean-one-call --model ... --judge ...
   ```
 
-  `--fold` writes the papers' levels first, as the app does. The long-text path reads the model's line for each
-  section and paragraph, and without a fold those lines are the first sentence, cut to length, so it scores lower than
-  it would in the app.
+  `--fold` writes the papers' levels first, as the app does. The map gives the model's line for each section and
+  paragraph, and without a fold those lines are each paragraph's first words, so `lean` scores lower than it would in
+  the app. QASPER's papers are mostly under 20k tokens, so `current` gives them in full: compare `lean` with it to see
+  what the map costs on a text that would need it.
 
 Other public sets that fit other features, not wired in yet: QASA (Lee et al., 2023, reasoning questions about papers),
 PeerQA (2025, reviewers' questions with evidence) and LongBench's Qasper and MultiFieldQA parts for long texts;

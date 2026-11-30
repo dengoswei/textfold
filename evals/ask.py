@@ -1,6 +1,6 @@
 """The Ask bench: every question of an eval set asked in every variant (evals/ask_variants.py), scored, and summed up.
 
-    python3 -m evals ask run [--data evals/data/ask-builtin.json] --variants current,retrieval \
+    python3 -m evals ask run [--data evals/data/ask-builtin.json] --variants current,lean \
         --model claude/claude-code/haiku [--judge claude/claude-code/sonnet] [--fold claude/claude-code/haiku]
     python3 -m evals ask report out/evals/runs/<run>          # the summary again, from its results
     python3 -m evals ask compare <run> <run> ...               # variants of several runs side by side
@@ -26,6 +26,8 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from textfold import kinds
 
 from .common import mean, pct, read_jsonl, slug, stamp, table, workspace, write_json
 
@@ -171,7 +173,7 @@ def run(a):
     (out / "prompts").mkdir(parents=True, exist_ok=True)
     log = lambda *x: print(*x, file=sys.stderr)  # noqa: E731
     log(f"ask bench: {len(items)} questions × {len(variants)} variants → {out}")
-    pids = dataset.import_docs(data, fold, log)
+    pids = dataset.import_docs(data, fold, log, jobs=a.jobs)
     docs = {d: dataset.doc_of(pid) for d, pid in pids.items()}
 
     # every prompt first, on this thread (a variant may patch notes while it builds one)
@@ -185,14 +187,15 @@ def run(a):
             log(f"  ~ {it['id']}: {len(it['gold']['evidence']) - len(gold_units)} evidence passage(s) found in no paragraph")
         lang = it.get("lang") or doc["meta"].get("lang") or "en"
         for label, fn, effort in variants:
-            text, nums, system = fn(doc, note, it["question"], lang)
+            asked = fn(doc, note, it["question"], lang)
+            text, system = asked.text, asked.system
             (out / "prompts" / f"{slug(it['id'])}__{slug(label)}.txt").write_text(f"SYSTEM:\n{system}\n\nPROMPT:\n{text}", encoding="utf-8")
             for k in range(1 if a.dry_run else a.repeat):
                 row = {"item": it["id"], "rep": k, "variant": label, "doc": it["doc"], "mode": it["mode"], "tags": it["tags"],
                        "question": it["question"], "gold": it["gold"], "gold_units": gold_units,
                        "prompt_chars": len(text), "prompt_tokens": notes._rough_tokens(text) + notes._rough_tokens(system),
-                       "full_text": kinds_head(doc) in text}
-                jobs.append((row, text, nums, system, effort, fn, note, lang))
+                       "full_text": kinds_head(doc) in text, "map": bool(asked.plan.get("map"))}
+                jobs.append((row, asked, effort, note, lang))
     write_json(out / "config.json", {"data": str(a.data), "variants": a.variants, "model": (spec or {}).get("id"),
                                      "judge": (judge or {}).get("id"), "fold": (fold or {}).get("id"),
                                      "items": [it["id"] for it in items], "force": a.force, "repeat": a.repeat})
@@ -202,23 +205,39 @@ def run(a):
         return out
 
     def ask(job):
-        row, text, nums, system, effort, fn, note, lang = job
+        """As notes.ask: one call, and from the map a second with the paragraphs the first asked for (or cited unread)."""
+        row, asked, effort, note, lang = job
+        doc, text, nums, plan = docs[row["doc"]], asked.text, asked.nums, asked.plan
         # (a repeat is a sample of its own: a reply cache of its own, asked once and read back after)
         cache = work / "ask-cache" / (f"r{row['rep']}" if row["rep"] else "")
         s = {**spec, "effort": effort} if effort else models.for_task(spec, "ask")
         row["model"], row["effort"] = s["id"], s.get("effort")
+        call = lambda text, schema: llm.call(text, schema, s, cache, force=a.force, timeout=a.timeout, system=asked.system)  # noqa: E731
         try:
             try:
-                rec, cached = llm.call(text, notes.ASK_SCHEMA, s, cache, force=a.force, timeout=a.timeout, system=system)
-            except RuntimeError as e:   # as notes.ask: the text in full, more than this model takes
-                if fn is not ask_variants.current or not row["full_text"] or not notes.TOO_LONG.search(str(e)):
+                rec, cached = call(text, notes.ASK_MAP_SCHEMA if plan.get("map") else notes.ASK_SCHEMA)
+            except RuntimeError as e:   # the text in full, more than this model takes: from its map
+                if plan.get("map") or not notes.TOO_LONG.search(str(e)):
                     raise
-                text, nums = notes.prompt(docs[row["doc"]], note, row["question"], lang, full=False)
-                row["fell_back"] = True
-                rec, cached = llm.call(text, notes.ASK_SCHEMA, s, cache, force=a.force, timeout=a.timeout, system=system)
-            row.update(cached=cached, cost=rec.get("cost"), secs=None)
-            score_answer(row, rec["out"] if isinstance(rec["out"], dict) else {}, nums, docs[row["doc"]], row["gold_units"],
-                         row["mode"] == "paper")
+                plan = {"map": False}
+                text, nums = notes.prompt(doc, note, row["question"], lang, full=False, info=plan)
+                row.update(fell_back=True, map=True, full_text=False)
+                rec, cached = call(text, notes.ASK_MAP_SCHEMA)
+            calls, cost = 1, rec.get("cost") or 0
+            out_ = rec["out"] if isinstance(rec["out"], dict) else {}
+            if plan.get("map"):
+                paras, secs = notes.wanted(out_, nums, doc, plan["given"], plan["secs"])
+                row["need"] = len(paras) + len(secs)
+                more = asked.second and (paras or secs) and notes.open_more(
+                    doc, paras, secs, nums, plan["given"], f"{row['question']} {notes._quote(note['anchor'])}", lang)
+                if more:
+                    more = kinds.adapt(more, doc["meta"])
+                    row["prompt_tokens"] += notes._rough_tokens(text + more) + notes._rough_tokens(asked.system)
+                    rec, c2 = call(text + more, notes.ASK_SCHEMA)
+                    calls, cost, cached = 2, cost + (rec.get("cost") or 0), cached and c2
+                    out_ = rec["out"] if isinstance(rec["out"], dict) else {}
+            row.update(cached=cached, cost=cost or None, secs=None, calls=calls)
+            score_answer(row, out_, nums, doc, row["gold_units"], row["mode"] == "paper")
             row["_nums"] = nums
         except Exception as e:
             row["error"] = f"{type(e).__name__}: {str(e)[:400]}"
@@ -262,7 +281,7 @@ def run(a):
 
 
 def kinds_head(doc):
-    from textfold import kinds, notes
+    from textfold import notes
     return kinds.adapt(notes.FULL_HEAD, doc["meta"])
 
 
@@ -322,6 +341,7 @@ def summarize(rows, labels):
             "lang_ok": mean([float(r["lang_ok"]) for r in ok if r.get("lang_ok") is not None]),
             "prompt_tokens": mean([r.get("prompt_tokens") for r in rs]),
             "full_text": mean([float(bool(r.get("full_text"))) for r in rs]),
+            "second_call": mean([float(r.get("calls") == 2) for r in ok if r.get("map")]),
             "secs_p50": pct([r.get("secs") for r in ok], 50), "secs_p95": pct([r.get("secs") for r in ok], 95),
             "cost": sum(r.get("cost") or 0 for r in ok) or None,
         })
@@ -370,7 +390,7 @@ COLS = [("variant", "variant", ""), ("n", "n", ""), ("errors", "err", ""), ("sco
         ("unans_abstain", "unans→abstain", ".2f"), ("false_abstain", "false abstain", ".2f"), ("grounded", "grounded", ".2f"),
         ("ev_hit", "ev hit", ".2f"), ("ev_recall", "ev recall", ".2f"), ("f1", "F1", ".2f"), ("bad_cites", "bad cites", ".2f"),
         ("unsure", "[[?]]", ".2f"), ("over_limit", "too long", ".2f"), ("lang_ok", "lang ok", ".2f"),
-        ("prompt_tokens", "prompt tok", ".0f"), ("full_text", "full text", ".2f"), ("secs_p50", "s p50", ".1f"),
+        ("prompt_tokens", "prompt tok", ".0f"), ("full_text", "full text", ".2f"), ("second_call", "2nd call", ".2f"), ("secs_p50", "s p50", ".1f"),
         ("secs_p95", "s p95", ".1f"), ("cost", "$", ".3f")]
 DRY_COLS = [("variant", "variant", ""), ("n", "n", ""), ("prompt_tokens", "prompt tok (mean)", ".0f"), ("full_text", "full text", ".2f")]
 
@@ -417,7 +437,7 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="ask every question in every variant, score, sum up")
     r.add_argument("--data", default=str(Path(__file__).parent / "data" / "ask-builtin.json"))
-    r.add_argument("--variants", default="current,retrieval", help="comma-separated, name[@effort]: " + ", ".join(VARIANTS))
+    r.add_argument("--variants", default="current,lean", help="comma-separated, name[@effort]: " + ", ".join(VARIANTS))
     r.add_argument("--model", help="the model that answers (a TextFold model id, e.g. claude/claude-code/haiku); default: the settings' Ask model")
     r.add_argument("--judge", help="the model that grades the answers against the gold ones (a stronger one than --model)")
     r.add_argument("--fold", help="fold the documents with this model first, as the reader's app does (truer outlines)")

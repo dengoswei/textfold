@@ -94,6 +94,8 @@ def generate(ref, lang, cfg, force=False, jobs=4, progress=lambda *a: None, log=
             github.fetch(pid)
         elif pid.startswith("web-"):
             webpage.fetch(pid)
+        elif pid.startswith("yt-") and not (store.pdir(pid) / "source.html").exists():
+            raise RuntimeError("youtube-browser")   # (a video comes only from its page in the browser: youtube.py)
         d = store.pdir(pid)
     else:
         try:

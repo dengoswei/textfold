@@ -82,8 +82,8 @@ class AssetCache(unittest.TestCase):
 
     def test_landing_and_reader_version_only_shared_assets(self):
         # (the notes page's own: /notes, below; and the reader's Study, study.js, and the notes page's Review, review.js)
-        page = set(server.STATIC) - {"notes.js", "notes.css", "study.js", "review.js"}
-        for path, expected in (("/", page - {"reader.js"}), (f"/p/{self.pid}", page | {"study.js"}),
+        page = set(server.STATIC) - {"notes.js", "notes.css", "study.js", "review.js", "video.js"}
+        for path, expected in (("/", page - {"reader.js"}), (f"/p/{self.pid}", page | {"study.js", "video.js"}),
                                ("/notes", page - {"reader.js"} - {"webmcp.js"} | {"notes.js", "notes.css", "review.js"})):
             with self.subTest(path=path):
                 status, headers, body = self.get(path)

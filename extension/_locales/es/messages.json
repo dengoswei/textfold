@@ -109,5 +109,8 @@
   },
   "privacy_note": {
     "message": "La extensión entrega la página a TextFold en este ordenador y a nada más. TextFold escribe sus niveles con el modelo que elegiste en sus ajustes."
+  },
+  "err_notranscript": {
+    "message": "TextFold no pudo leer la transcripción de este vídeo: no tiene subtítulos o YouTube no los da. Vuelve a intentarlo cuando el vídeo lleve un momento reproduciéndose, o abre su transcripción (… › Mostrar transcripción) y vuelve a hacer clic."
   }
 }

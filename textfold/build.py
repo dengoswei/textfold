@@ -131,6 +131,11 @@ def payload(doc, app, katex=None, saved=None, pdf=None, mermaid=None):
     if doc.get("gone"):   # the paragraphs and sections no longer in the text, by their ids (ids.py): where a link to one opens
         data["gone"] = doc["gone"]
     data["app"] = app
+    if (doc["meta"].get("source") or {}).get("kind") == "youtube":   # a video's transcript: its player beside it (web/video.js)
+        from . import youtube
+        video = youtube.reader_data(doc["meta"]["id"], doc)
+        if video:
+            data["video"] = video
     data["langs"] = langs.natives()   # every language the text could be read in, by its own name (the menus)
     data["katex"] = katex   # where the reader finds KaTeX: a folder, "inside" the page, or nowhere (math stays as written)
     data["mermaid"] = mermaid   # and Mermaid, the same way (a diagram stays as its source)
@@ -158,7 +163,8 @@ def page(doc, app=False, assets=None, saved=None, pdf=None):
     if app:
         head = fonts_head(APP_ASSETS) + '<link rel="stylesheet" href="/static/reader.css"><link rel="stylesheet" href="/static/app.css">'
         scripts = ('<script src="/static/i18n.js"></script><script src="/static/tutorial.js"></script><script src="/static/reader.js"></script>'
-                   '<script src="/static/study.js"></script><script src="/static/app.js"></script><script src="/static/webmcp.js"></script>')
+                   '<script src="/static/study.js"></script><script src="/static/video.js"></script><script src="/static/app.js"></script>'
+                   '<script src="/static/webmcp.js"></script>')
         head, scripts = app_assets(head), app_assets(scripts)
         side, cls, katex = '<aside id="sidebar" class="collapsed"></aside>', "app", APP_ASSETS + "katex/"
         mermaid = APP_ASSETS + "mermaid/"

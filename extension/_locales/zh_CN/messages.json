@@ -109,5 +109,8 @@
   },
   "privacy_note": {
     "message": "扩展只把网页交给本机的 TextFold，不交给任何别处。TextFold 用你在设置里选的模型写出各层。"
+  },
+  "err_notranscript": {
+    "message": "TextFold 读不到这个视频的字幕：它没有字幕，或者 YouTube 没有给。让视频先播放一会儿再试，或者打开它的文字稿（… › 显示文字稿）后再点一次。"
   }
 }

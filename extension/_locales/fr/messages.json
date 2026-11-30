@@ -109,5 +109,8 @@
   },
   "privacy_note": {
     "message": "L’extension confie la page à TextFold sur cet ordinateur et à rien d’autre. TextFold en écrit les niveaux avec le modèle choisi dans ses réglages."
+  },
+  "err_notranscript": {
+    "message": "TextFold n’a pas pu lire la transcription de cette vidéo : elle n’a pas de sous-titres, ou YouTube ne les donne pas. Réessayez une fois la vidéo lancée un moment, ou ouvrez sa transcription (… › Afficher la transcription) et cliquez à nouveau."
   }
 }

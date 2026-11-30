@@ -1,0 +1,61 @@
+# YouTube videos
+
+A video's transcript, folded like any other text, with every paragraph keeping the moment it is said. The video plays
+beside its text and the two stay together.
+
+## How it comes in
+
+Only from the video's own page, with TextFold's button in the browser (extension 0.2.0 or later). YouTube gives its
+captions to its own player, not to programs, so TextFold never asks YouTube for anything itself: a YouTube link pasted
+on the landing says to use the button instead (`youtube-browser`).
+
+On a video's page (`youtube.com/watch`, `/shorts/`, `/live/`, `youtu.be`), the button reads the page as for any other,
+and then the transcript (extension/reader.js, `tfYouTube`) with Defuddle's YouTube extractor, in the page as you have it
+open, signed in:
+
+1. On a copy of the page: the extractor asks YouTube's player API for the caption tracks (the creator's, else the
+   automatic ones, in the video's own language) and the chapters, and fetches the captions. A copy, because when the
+   extractor finds nothing Defuddle goes on to read the page as an article, which changes the document it reads.
+2. With nothing found: on the page itself, for the transcript alone, which may open the page's own transcript panel
+   (… › Show transcript) to read it there.
+
+Without a transcript the button says so (`youtube-notranscript`) and nothing is stored.
+
+## What it becomes
+
+A document of the library, `yt-<video id in small letters>-<4 hex>` (a video's id tells capitals from small letters; a
+Mac's folders do not). Its title, its channel as the author, its date; a section a chapter, or without chapters one
+every five minutes or so, named by when it starts; a paragraph a stretch of speech as Defuddle groups the captions.
+Beside it, `video.json` (format `textfold/video`): the video's id, chapters, every paragraph's start, and each
+paragraph's id with its start. [youtube.py](../textfold/youtube.py) describes it.
+
+The levels are written as for any text. Automatic captions have no punctuation, so their sentences run long and Brief
+picks less well; the creator's own captions read like a text. (Restoring punctuation, word for word, is the next step.)
+
+## In the reader
+
+- Each paragraph's moment at its left (`4:22`): a click plays the video from there.
+- **Video**, in the top bar: the player in a pane at the lower left (+ larger, ↗ on YouTube at this moment). While it
+  plays, the paragraph being said is lit, and followed down the page unless **Follow** is off.
+- The player is YouTube's own embed (youtube-nocookie.com), driven by the messages its embed API listens for; no script
+  of YouTube's runs in TextFold's page.
+- Study, Listen, notes, Ask and the Archive work as on any text.
+
+## Trying it on a real video (the first thing to check)
+
+The extractor's reliability is the open question: YouTube changes how its player gives captions, and a signed-in
+browser may fare differently from what was tested.
+
+1. Load the extension from this repository: `chrome://extensions` › Developer mode › Load unpacked › `extension/`
+   (remove the Web Store copy first, so that there is one button). Have TextFold (this branch) running.
+2. Open a few videos and click the button on each: one with the creator's captions, one with automatic captions only,
+   one with chapters, one long (an hour), one not in English, and a Short.
+3. For each: did it come in (✓ on the button), are the chapters its sections, do the paragraph times match the video
+   (click a time: the player should be saying those words), and does the lit paragraph follow while it plays?
+4. If the button shows `!`, its tooltip says why. The page's console (F12) shows Defuddle's own errors
+   (`YoutubeExtractor: …`).
+
+## Copyright
+
+A transcript is its creator's. It is read here, on your computer; a page saved from it should say whose it is (its
+channel and link are in its head), and the public gallery takes none.

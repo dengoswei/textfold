@@ -1033,6 +1033,14 @@ window.DR_I18N = (() => {
     "zh-Hant": {"rd_library": "文獻庫", "rd_archive": "封存", "rd_mark": "標記為讀完", "rd_unmark": "移回文獻庫", "rd_mark_n": "把 {n} 篇標記為讀完", "rd_unmark_n": "把 {n} 篇移回文獻庫", "rd_done_on": "{when}讀完", "rd_new": "新的：還沒打開過", "rd_read": "已讀 {p}%", "rd_archive_empty": "標記為讀完的文本會移到這裡，不再出現在文獻庫列表裡。搜尋兩邊都找得到。", "rd_moved": "已移到封存：{title}", "rd_back": "已移回文獻庫：{title}", "rd_undo": "復原", "rd_end_title": "讀到結尾了", "rd_end_sub": "標記為讀完，它就會移到封存。也可以趁記憶還新鮮，先自我測驗一下。", "rd_end_mark": "標記為讀完", "rd_end_explain": "講解全文", "rd_end_recall": "回憶各節", "rd_end_done": "已讀完 · 在封存裡", "rd_end_undo": "移回文獻庫", "rd_tab_tip": "正在讀的", "rd_arch_tip": "已經讀完的"},
   };
   for (const [code, words] of Object.entries(READING)) Object.assign(S[code], words);
+  // a YouTube video's transcript (video.js, app.js; textfold/youtube.py): its player beside the text, the sidebar's
+  // group, and a link pasted on the landing sent to the browser's button
+  const VIDEO = {
+    "en": {"vd_btn": "Video", "vd_tip": "Play the video beside its text; each paragraph's moment is at its left", "vd_follow": "Follow", "vd_follow_tip": "Keep the paragraph being said in view", "vd_smaller": "Smaller", "vd_larger": "Larger", "vd_on_yt": "Open on YouTube, at this moment", "vd_play_from": "Play from {t}", "g_video": "Videos", "youtube_browser": "A YouTube video comes with its transcript from its own page: open the video in Chrome, Edge or Brave and click TextFold's button there."},
+    "zh": {"vd_btn": "视频", "vd_tip": "在文本旁边播放视频；每段左边是它在视频里的时间", "vd_follow": "跟随", "vd_follow_tip": "让正在说的那一段保持在视野里", "vd_smaller": "缩小", "vd_larger": "放大", "vd_on_yt": "在 YouTube 上从这一刻打开", "vd_play_from": "从 {t} 开始播放", "g_video": "视频", "youtube_browser": "YouTube 视频要从它自己的页面带着字幕进来：在 Chrome、Edge 或 Brave 里打开这个视频，点那里的 TextFold 按钮。"},
+    "zh-Hant": {"vd_btn": "影片", "vd_tip": "在文本旁邊播放影片；每段左邊是它在影片裡的時間", "vd_follow": "跟隨", "vd_follow_tip": "讓正在說的那一段保持在視野裡", "vd_smaller": "縮小", "vd_larger": "放大", "vd_on_yt": "在 YouTube 上從這一刻開啟", "vd_play_from": "從 {t} 開始播放", "g_video": "影片", "youtube_browser": "YouTube 影片要從它自己的頁面帶著字幕進來：在 Chrome、Edge 或 Brave 裡打開這部影片，按那裡的 TextFold 按鈕。"},
+  };
+  for (const [code, words] of Object.entries(VIDEO)) Object.assign(S[code], words);
   // text: the document is not a paper, and the questions about it say so
   const t = (lang, text) => ({ ...S.en, ...(S[lang] || {}), ...(text ? { ...DOCS.en, ...(DOCS[lang] || {}) } : {}) });
   // the language a visitor most likely reads, among the ones offered: the interface's, or `among` (a text's, by name)

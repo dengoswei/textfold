@@ -109,5 +109,8 @@
   },
   "privacy_note": {
     "message": "The extension hands the page to TextFold on this computer and to nothing else. TextFold writes its levels with the model you chose in its settings."
+  },
+  "err_notranscript": {
+    "message": "This video has no transcript TextFold could read: no captions, or YouTube would not give them. Try again once the video has played for a moment, or open its transcript (… › Show transcript) and click again."
   }
 }

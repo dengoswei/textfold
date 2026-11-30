@@ -8,7 +8,8 @@ importScripts('connect.js');   // (HOST, PROTOCOL, unreachable, reach: setup.htm
 const READERS = ['vendor/defuddle/defuddle.js', 'vendor/readability/Readability.js', 'reader.js'];
 const say = (key, subs) => (chrome.i18n && chrome.i18n.getMessage(key, subs)) || key;
 // TextFold's errors the reader can do something about, in the reader's words; the rest as TextFold said them
-const ERRORS = { 'web-notext': 'err_notext', 'not-a-web-page': 'err_notweb', 'no-page': 'err_nopage', 'update-textfold': 'err_update' };
+const ERRORS = { 'web-notext': 'err_notext', 'not-a-web-page': 'err_notweb', 'no-page': 'err_nopage', 'update-textfold': 'err_update',
+  'youtube-notranscript': 'err_notranscript' };
 
 function setup(why, tab) {
   chrome.tabs.create({ url: chrome.runtime.getURL(`setup.html#${why}`), ...(tab ? { index: tab.index + 1 } : {}) });
@@ -80,6 +81,17 @@ async function readings(tabId, html, url) {
   }
 }
 
+// a YouTube video's page: its transcript too, read in the page (reader.js, tfYouTube; textfold/youtube.py)
+const VIDEO = /^https:\/\/(?:(?:www|m)\.youtube\.com\/(?:watch\?|shorts\/|live\/)|youtu\.be\/)/;
+async function transcriptOf(tabId, url) {
+  try {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: (u) => self.tfYouTube(u), args: [url] });
+    return (r && r.result) || { errors: ['no-result'] };
+  } catch (e) {
+    return { errors: [String(e && e.message)] };
+  }
+}
+
 async function capture(tab) {
   badge(tab.id, '…', '#6b6f76');
   chrome.action.setTitle({ tabId: tab.id, title: say('sending') });
@@ -92,8 +104,10 @@ async function capture(tab) {
     if (!top || !top.html) throw new Error('no-page');
     const frames = got.filter((r) => r.frameId !== 0 && r.result && r.result.html).map((r) => ({ ...r.result, frameId: r.frameId }));
     const html = withFrames(top, frames);
+    let read = await readings(tab.id, html, top.url);
+    if (VIDEO.test(top.url)) read = { ...read, youtube: await transcriptOf(tab.id, top.url) };   // (after readings: its readers are in the page)
     const message = { format: 'textfold/snapshot', version: PROTOCOL, url: top.url, title: top.title, html,
-                      read: await readings(tab.id, html, top.url), taken: new Date().toISOString(), how: 'extension' };
+                      read, taken: new Date().toISOString(), how: 'extension' };
     let reply;
     try {
       reply = await chrome.runtime.sendNativeMessage(HOST, message);

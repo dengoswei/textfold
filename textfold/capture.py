@@ -165,6 +165,20 @@ def receive(msg):
     if not isinstance(html, str) or not html.strip():
         raise ValueError("no-page")
     url = url.split("#")[0]
+    from . import youtube
+    vid = youtube.video_id(url)
+    if vid:   # a video, with its transcript as Defuddle read it in the page (extension/reader.js tfYouTube)
+        pid = youtube.pid_of(vid)
+        new = not (store.pdir(pid) / "meta.json").exists()
+        if new:
+            read = msg.get("read") if isinstance(msg.get("read"), dict) else {}
+            yt = read.get("youtube") if isinstance(read.get("youtube"), dict) else None
+            if not yt:
+                raise ValueError("youtube-notranscript")
+            youtube.store_capture(pid, url, yt, html, msg.get("taken") if isinstance(msg.get("taken"), str) else None)
+        there = _server_url()
+        job = _generate(there, pid) if there and new else None
+        return {"ok": True, "paper": pid, "new": new, "open": f"{there}/p/{pid}" if there else None, "job": job}
     pid = webpage.pid_of(url)
     d = store.pdir(pid)
     new = not (d / "meta.json").exists()

@@ -146,7 +146,8 @@ from . import __version__, adapt, agents, bridges, build, corrections, engine, f
 
 STATIC = {"app.js": "text/javascript", "app.css": "text/css", "reader.js": "text/javascript",
           "reader.css": "text/css", "i18n.js": "text/javascript", "tutorial.js": "text/javascript", "webmcp.js": "text/javascript",
-          "notes.js": "text/javascript", "notes.css": "text/css", "study.js": "text/javascript", "review.js": "text/javascript"}
+          "notes.js": "text/javascript", "notes.css": "text/css", "study.js": "text/javascript", "review.js": "text/javascript",
+          "video.js": "text/javascript"}
 # fonts and KaTeX, kept here so that no page asks another server for them (web/vendor)
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 VENDOR_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".woff2": "font/woff2",
@@ -957,7 +958,7 @@ def make_handler(jobs):
                     try:
                         job = jobs.submit(body.get("paper", ""), lang, body.get("force"))
                     except ValueError as e:   # not a paper's reference, or (a DOI) none Europe PMC can read in full
-                        return self.json({"error": str(e) if str(e) in ("no-fulltext", "no-article") else "bad-ref"}, 400)
+                        return self.json({"error": str(e) if str(e) in ("no-fulltext", "no-article", "youtube-browser") else "bad-ref"}, 400)
                     return self.json(job)
                 if u.path == "/api/zotero/library":
                     try:

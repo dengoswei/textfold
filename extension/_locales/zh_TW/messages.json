@@ -109,5 +109,8 @@
   },
   "privacy_note": {
     "message": "擴充功能只把網頁交給本機的 TextFold，不交給任何別處。TextFold 用你在設定裡選的模型寫出各層。"
+  },
+  "err_notranscript": {
+    "message": "TextFold 讀不到這部影片的字幕：它沒有字幕，或者 YouTube 沒有提供。讓影片先播放一下再試，或打開它的文字記錄（… › 顯示文字記錄）後再按一次。"
   }
 }

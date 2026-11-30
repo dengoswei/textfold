@@ -109,5 +109,8 @@
   },
   "privacy_note": {
     "message": "A extensão entrega a página ao TextFold neste computador e a mais nada. O TextFold escreve os níveis com o modelo que você escolheu nas configurações."
+  },
+  "err_notranscript": {
+    "message": "O TextFold não conseguiu ler a transcrição deste vídeo: não tem legendas, ou o YouTube não as fornece. Tente de novo depois de o vídeo reproduzir um momento, ou abra a transcrição (… › Mostrar transcrição) e clique outra vez."
   }
 }

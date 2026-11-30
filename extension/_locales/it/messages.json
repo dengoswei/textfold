@@ -109,5 +109,8 @@
   },
   "privacy_note": {
     "message": "L’estensione consegna la pagina a TextFold su questo computer e a nient’altro. TextFold ne scrive i livelli con il modello che hai scelto nelle impostazioni."
+  },
+  "err_notranscript": {
+    "message": "TextFold non è riuscito a leggere la trascrizione di questo video: non ha sottotitoli, oppure YouTube non li fornisce. Riprova dopo che il video è partito per un momento, oppure apri la sua trascrizione (… › Mostra trascrizione) e fai di nuovo clic."
   }
 }

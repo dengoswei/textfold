@@ -109,5 +109,8 @@
   },
   "privacy_note": {
     "message": "Die Erweiterung übergibt die Seite an TextFold auf diesem Computer und an nichts sonst. TextFold schreibt ihre Stufen mit dem Modell, das du in den Einstellungen gewählt hast."
+  },
+  "err_notranscript": {
+    "message": "TextFold konnte für dieses Video kein Transkript lesen: Es hat keine Untertitel, oder YouTube gibt sie nicht heraus. Versuche es noch einmal, nachdem das Video kurz gelaufen ist, oder öffne sein Transkript (… › Transkript anzeigen) und klicke erneut."
   }
 }

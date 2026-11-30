@@ -140,4 +140,30 @@
     } catch (e) { out.errors.push(`readability: ${e && e.message}`); }
     return out;
   };
+
+  // A YouTube video's page: its transcript, read by Defuddle's YouTube extractor in the page as the reader has it open
+  // (signed in), which asks YouTube's player for the captions (the creator's, else the automatic ones) and for its
+  // chapters (textfold/youtube.py). First on a copy of the page: should the extractor find nothing, Defuddle goes on to
+  // read it as an article, which changes the document it reads. Then, with nothing found, on the page itself for the
+  // transcript alone, which may open the page's own transcript panel to read it there.
+  self.tfYouTube = async (url) => {
+    const out = { errors: [] };
+    try {
+      const r = await new self.Defuddle(document.cloneNode(true), { url }).parseAsync();
+      const v = r.variables || {};
+      if (/class="[^"]*transcript-segment/.test(r.content || '')) {
+        Object.assign(out, { html: r.content, title: r.title || v.title || '', author: r.author || v.author || '', published: r.published || v.published || '',
+          language: v.language || '', description: (r.description || v.description || '') });
+        return out;
+      }
+    } catch (e) { out.errors.push(`copy: ${e && e.message}`); }
+    try {
+      const v = await new self.Defuddle(document, { url }).fetchAsyncVariables();
+      if (v && v.transcript) {
+        Object.assign(out, { text: v.transcript, title: v.title || document.title.replace(/ - YouTube$/, ''), author: v.author || '',
+          published: v.published || '', language: v.language || '', description: v.description || '' });
+      } else out.errors.push('no-transcript');
+    } catch (e) { out.errors.push(`page: ${e && e.message}`); }
+    return out;
+  };
 })();

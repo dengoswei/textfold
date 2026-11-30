@@ -82,6 +82,21 @@ test('the readings are made in the top frame, on the snapshot sent, and sent wit
   assert.deepEqual(msg.read, READING);
 });
 
+test("a YouTube video's transcript is read in its page, after the readings, and sent with them; any other page's is not", async () => {
+  const video = [{ frameId: 0, result: { url: 'https://www.youtube.com/watch?v=AbC_dEf-123', title: 'V', html: '<html><body><p>V</p></body></html>' } }];
+  const b = background(false, null, video);
+  await b.capture({ id: 4, index: 0 });
+  const asks = b.scripts.filter((o) => o.func && o.args);
+  assert.equal(asks.length, 2);
+  assert.deepEqual(plain(asks[1].args), ['https://www.youtube.com/watch?v=AbC_dEf-123']);
+  assert.deepEqual(plain(asks[1].target), { tabId: 4, frameIds: [0] });
+  assert.ok(b.sent[0][1].read.youtube);
+  const other = background();
+  await other.capture({ id: 3, index: 0 });
+  assert.equal(other.scripts.filter((o) => o.func && o.args).length, 1);
+  assert.equal(other.sent[0][1].read.youtube, undefined);
+});
+
 test("MathJax's formulas are asked for their sources in the page's own world, before the snapshot", async () => {
   const b = background();
   await b.capture({ id: 3, index: 0 });

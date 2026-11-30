@@ -9,7 +9,7 @@
 (() => {
   const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const q = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const q = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/>/g, '&gt;');   // (no '>' in a tag but its end)
   const shadow = (el) => {   // (an extension may open a closed one; a page's own script sees the open ones)
     try {
       if (typeof chrome !== 'undefined' && chrome.dom && chrome.dom.openOrClosedShadowRoot) return chrome.dom.openOrClosedShadowRoot(el);
@@ -44,7 +44,12 @@
       const k = String(frames++);
       let src = '';
       try { src = new URL(n.getAttribute('src') || 'about:blank', document.baseURI).href; } catch (e) { /* a broken address */ }
-      return `<div${attrs(n, [...extra, ['data-tf-frame', k], ['data-tf-frame-src', src]])}><!--TF-FRAME-${k}--></div>`;
+      // (and the frame's id in the tab, which its own snapshot comes back with: a frame redirected elsewhere is still
+      // found, by background.js)
+      let id = -1;
+      try { id = chrome.runtime.getFrameId(n); } catch (e) { /* not an extension's script, or a Chrome before 106 */ }
+      const own = id >= 0 ? [['data-tf-frame-id', String(id)]] : [];
+      return `<div${attrs(n, [...extra, ['data-tf-frame', k], ['data-tf-frame-src', src], ...own])}><!--TF-FRAME-${k}--></div>`;
     }
     if (VOID.has(tag)) return `<${tag}${attrs(n, extra)}>`;
     const kids = root ? [...root.childNodes] : [...n.childNodes];

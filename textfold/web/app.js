@@ -84,7 +84,7 @@
   }
   let papers = BOOT.papers || [];
   // a job started elsewhere on the page (a record being written, notes.js): the sidebar shows it at once
-  document.addEventListener('tf-jobs', () => { api('/api/jobs').then((j) => { jobs = j; renderSidebar(); startPolling(); }).catch(() => {}); });
+  document.addEventListener('tf-jobs', () => { api('/api/jobs').then((j) => { jobs = j; jobsSeq++; renderSidebar(); startPolling(); }).catch(() => {}); });
   // a document of the library to be named (notes.js: one just made), in the sidebar, as its menu's Rename does
   document.addEventListener('tf-rename', (e) => { const pid = e.detail && e.detail.paper; if (!pid) return; setCollapsed(false); if (folders.of[pid]) folded.delete(folders.of[pid]); editDocName(pid); });
   // a document made elsewhere on the page (the notes page's records, notes.js): the library again, the new one shown
@@ -274,7 +274,7 @@
   async function stopJob(id) {
     try {
       const j = await api('/api/jobs/stop', { id });
-      jobs = [...jobs.filter((x) => x.id !== id), j];
+      jobs = [...jobs.filter((x) => x.id !== id), j]; jobsSeq++;
       const cb = watchers.get(id);
       if (cb) cb(j);
     } catch { /* finished meanwhile */ }
@@ -765,12 +765,17 @@
 
   // ── jobs ─────────────────────────────────────────────────────────────
   const watchers = new Map();   // job id -> callback(job)
-  let polling = null;
+  // (polling: the next poll's timer, or true while one is asked: one chain only. jobsSeq: a job watched meanwhile
+  // makes the answer under way older than the list, and it is dropped)
+  let polling = null, jobsSeq = 0;
   async function poll() {
-    polling = null;
+    polling = true;
+    const seq = jobsSeq;
+    let old = false;
     try {
-      const before = new Map(jobs.map((j) => [j.id, j.status]));
-      jobs = await api('/api/jobs');
+      const before = new Map(jobs.map((j) => [j.id, j.status])), got = await api('/api/jobs');
+      if (seq !== jobsSeq) throw (old = true);
+      jobs = got;
       let finished = false;
       for (const j of jobs) {
         const cb = watchers.get(j.id);
@@ -784,13 +789,14 @@
         }
       }
       if (menu) stale = true; else renderSidebar();   // (a menu stays open while a job goes on)
-    } catch { /* the server restarted; try again */ }
-    if (jobs.some(live) || watchers.size) polling = setTimeout(poll, 1200);
+    } catch { /* the server restarted, or the answer was old; try again */ }
+    polling = null;
+    if (old || jobs.some(live) || watchers.size) polling = setTimeout(poll, old ? 400 : 1200);
   }
   function startPolling() { if (!polling) polling = setTimeout(poll, 400); }
   function watch(job, onUpdate) {
     watchers.set(job.id, (j) => { onUpdate(j); if (!live(j)) watchers.delete(j.id); });
-    jobs = [...jobs.filter((j) => j.id !== job.id), job];
+    jobs = [...jobs.filter((j) => j.id !== job.id), job]; jobsSeq++;
     renderSidebar(); onUpdate(job); startPolling();
     return job;
   }

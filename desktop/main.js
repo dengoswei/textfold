@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const { Transform } = require('stream');
 const { StringDecoder } = require('string_decoder');
+const { pathToFileURL } = require('url');
 const links = require('./links');
 
 const WIN = process.platform === 'win32';
@@ -215,23 +216,40 @@ function registerHost(env, log) {
   p.on('error', () => {});   // (said in the log; the app itself goes on)
 }
 
+const SPLASH_FILE = path.join(__dirname, 'splash.html'), SPLASH = pathToFileURL(SPLASH_FILE).href;
+const originOf = (url) => { try { return new URL(url).origin; } catch { return null; } };
+// what a page may use of the browser: copying to the clipboard (the reader's own page) and full screen (a video in an
+// embed's frame too); nothing else, asked for or checked
+const MAY = { 'clipboard-sanitized-write': 'own', fullscreen: 'any' };
+const mayUse = (permission, url) => MAY[permission] === 'any' || (MAY[permission] === 'own' && !!base && originOf(url) === base);
+function guardPermissions(ses) {
+  ses.setPermissionRequestHandler((_wc, permission, callback, details) => callback(mayUse(permission, details && (details.requestingUrl || details.securityOrigin))));
+  ses.setPermissionCheckHandler((_wc, permission, origin) => mayUse(permission, origin));
+}
+
 async function open() {
+  guardPermissions(session.defaultSession);
   win = new BrowserWindow({
     width: 1360, height: 900, minWidth: 720, minHeight: 520, show: true, title: 'TextFold',
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1B1915' : '#FAF9F7',   // the start page's ground, dark or light
     autoHideMenuBar: true,   // (Windows: the menu bar shows on Alt)
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
   });
-  win.loadFile(path.join(__dirname, 'splash.html'));
+  win.loadFile(SPLASH_FILE);
   // full screen, from View › Toggle Full Screen or the reader's Aa: the page told when it changes (its button's name)
   for (const ev of ['enter-full-screen', 'leave-full-screen']) win.on(ev, () => win.webContents.send('fullscreen', win.isFullScreen()));
-  const local = (url) => /^http:\/\/(127\.0\.0\.1|localhost):\d+\//.test(url);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url);
+  // the window goes only to this app's own server (another service on this computer would have the page's bridge
+  // to the app, preload.js), or, before it answers, to the start page
+  const local = (url) => (base ? originOf(url) === base : url.split(/[?#]/)[0] === SPLASH);
+  // a new window is the system browser's, asked for by the reader's own page: a link with no referrer is one of its
+  // (rel=noreferrer); an embed's frame, whose page is another's, opens none (the app has no popup blocker)
+  win.webContents.setWindowOpenHandler(({ url, referrer }) => {
+    const from = referrer && referrer.url;
+    if (/^https?:/.test(url) && (!from || (base && originOf(from) === base))) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
-    if (local(url) || url.startsWith('file:')) return;
+    if (local(url)) return;
     e.preventDefault();
     if (/^https?:/.test(url)) shell.openExternal(url);
   });

@@ -11,8 +11,9 @@ const unitNode = reader.slice(reader.indexOf('  function unitNode(uid, tag) {'),
   reader.indexOf('  const paperHead ='));
 
 function nodeFor(marker) {
-  const h = (tag, className, textContent) => ({
-    tag, className, textContent, dataset: {}, children: [],
+  // (as the page's h: a third argument is markup, set as innerHTML; plain text goes in textContent)
+  const h = (tag, className, html) => ({
+    tag, className, innerHTML: html ?? '', textContent: '', dataset: {}, children: [],
     append(...children) { this.children.push(...children); },
   });
   const context = vm.createContext({
@@ -31,6 +32,13 @@ test('numbered and named list markers are distinguished from plain bullets', () 
   }
   const bullet = nodeFor('•').children.find(x => x.className.startsWith('mk'));
   assert.doesNotMatch(bullet.className, /mk-labeled/);
+});
+
+test('a marker is set as text, never as markup', () => {
+  const marker = '<img src=x onerror=alert(1)>';
+  const label = nodeFor(marker).children.find(x => x.className.startsWith('mk'));
+  assert.equal(label.textContent, marker);
+  assert.equal(label.innerHTML, '');
 });
 
 test('meaningful list markers remain visible at Brief, Takeaway and Topic', () => {

@@ -178,8 +178,11 @@
     if (!el) throw new Error('No such passage or section');
     if (a.level !== undefined) {
       window.__reader.setLevel(a.level);
+      // (the level reached, or after 5 s whatever the reader shows: a change it never makes does not hang the tool)
       await new Promise(resolve => {
-        const settled = () => window.__reader.level === a.level ? resolve() : requestAnimationFrame(settled);
+        let over = false;
+        const end = () => { over = true; resolve(); }, timer = setTimeout(end, 5000);
+        const settled = () => over ? 0 : window.__reader.level === a.level ? (clearTimeout(timer), end()) : requestAnimationFrame(settled);
         settled();
       });
     }

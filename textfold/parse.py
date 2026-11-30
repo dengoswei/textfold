@@ -434,6 +434,8 @@ def parse(html, meta, made=None):
     except Exception as e:   # bs4's FeatureNotFound: the parser the page is read with is not installed
         raise RuntimeError("The lxml package is missing: run  python3 -m pip install -r requirements.txt") from e
     art = soup.select_one("article.ltx_document")
+    if art is None:   # no LaTeXML document (arXiv's page saying it has no HTML for the paper): the app's code for that
+        raise ValueError("no-html")
     doc = Doc(meta)
     doc.frozen = {x for el in art.find_all(attrs={"data-u": True}) for x in el["data-u"].split()}
     if made is not None:

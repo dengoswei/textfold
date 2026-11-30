@@ -1,5 +1,7 @@
 beautifulsoup4
-lxml
+# 5 and later: the XML parser (bs4's lxml-xml, for JATS) resolves no external entity (an older one reads a file or an
+# address the XML's DOCTYPE names)
+lxml>=5
 Pillow
 # Markdown files: the parser with its tables, footnotes and math, and LaTeX to MathML
 markdown-it-py

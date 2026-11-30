@@ -20,7 +20,7 @@ classifiers = [
 ]
 dependencies = [
     "beautifulsoup4",
-    "lxml",
+    "lxml>=5",   # 5 and later: the XML parser (bs4's lxml-xml, for JATS) resolves no external entity
     "Pillow",
     "markdown-it-py",
     "mdit-py-plugins",

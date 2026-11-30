@@ -14,22 +14,89 @@ their text is replaced.)
 import base64
 import difflib
 import hashlib
+import http.client
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import threading
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from . import editable, ids, markdown, notes, picture, semantic, store
-from .fetch import UA, urlread
+from .fetch import BUSY, UA
 from .parse import parse
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 MAX_IMG = 15_000_000
 KINDS = {".md": "markdown", ".markdown": "markdown", ".mdown": "markdown", ".txt": "markdown"}
+# pictures from this computer and its network too, not only the open web (public): for tests' own servers
+LOCAL_PICTURES = os.environ.get("TEXTFOLD_LOCAL_PICTURES") == "1"
+NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _open_web(ip):
+    """An address of the open web: not this computer's, its network's, a link's own (a cloud's metadata,
+    169.254.169.254), a multicast's or a reserved one; an IPv4 address inside an IPv6 one judged as itself."""
+    if ip.version == 6:
+        inner = ip.ipv4_mapped or ip.sixtofour or (ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF) if ip in NAT64 else None)
+        if inner is not None:
+            return _open_web(inner)
+    return ip.is_global and not (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
+def public(url):
+    """Whether a picture's address may be read on a page's behalf: http or https, on a host of the open web, by every
+    address its name has. A page, an e-book or a Word file can name a picture anywhere, to have TextFold ask this
+    computer (127.0.0.1), its network (192.168.x.x) or a cloud's metadata (169.254.169.254) for it; the page itself, the
+    address the reader gave, is read wherever it is (webpage.fetch). A name this computer cannot resolve is read only
+    through a proxy, which resolves it."""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme.lower() not in ("http", "https") or not u.hostname:
+        return False
+    if LOCAL_PICTURES:
+        return True
+    try:
+        addrs = [ipaddress.ip_address(u.hostname)]
+    except ValueError:
+        try:
+            addrs = [ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(u.hostname, None)]
+        except (OSError, UnicodeError, ValueError):
+            return bool(urllib.request.getproxies().get(u.scheme.lower()))
+    return bool(addrs) and all(_open_web(a) for a in addrs)
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """Redirects followed only to the open web (public), each checked as the first address is."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not public(newurl):
+            raise urllib.error.HTTPError(newurl, code, "a redirect off the open web", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def urlread(req, timeout, limit, again=(1,)):
+    """A picture read on a page's behalf, as fetch.urlread reads (its body, its address after redirects, its headers;
+    tried again after again's waits when the connection fails or the server is busy), each redirect only to the open
+    web (public). ValueError: an address off it."""
+    if not public(req.full_url):
+        raise ValueError(f"not on the open web: {req.full_url}")
+    opener = urllib.request.build_opener(_Redirects)
+    for i in range(len(again) + 1):
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                return r.read(limit), r.geturl(), r.headers
+        except urllib.error.HTTPError as e:
+            if e.code not in BUSY or i == len(again):
+                raise
+        except (OSError, http.client.HTTPException):
+            if i == len(again):
+                raise
+        time.sleep(again[i])
 
 
 def make_id(title, text):
@@ -94,11 +161,13 @@ class Images:
             return base64.b64decode(m.group(2)), f"image.{m.group(1)}"
         if re.match(r"https?://", src, re.I):
             path = urllib.parse.urlparse(src).path
+            if not public(src):   # (this computer, its network: a page cannot have TextFold read them for it)
+                return None, ""
             if self.get:
                 data, _ = self.get(src)
                 return (data if data[:4] != b"<!DO" and data[:5] != b"<html" else None), path.rsplit("/", 1)[-1] or "image"
-            data, _, headers = urlread(urllib.request.Request(src, headers=UA), 20, MAX_IMG + 1, again=(1,))   # (a page
-            # has many pictures, and one missed is tried again: one try more each)
+            data, _, headers = urlread(urllib.request.Request(src, headers=UA), 20, MAX_IMG + 1)   # (a page has many
+            # pictures, and one missed is tried again: one try more each)
             ctype = (headers.get("Content-Type") or "").split(";")[0].strip()
             if not ctype.startswith("image/"):
                 return None, ""

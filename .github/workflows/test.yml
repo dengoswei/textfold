@@ -17,7 +17,7 @@ jobs:
       matrix:
         python: ['3.9', '3.12']
     name: python ${{ matrix.python }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # actions/setup-python still provides 3.9 for this image
     steps:
       - uses: actions/checkout@v4
         with:

@@ -20,6 +20,7 @@ import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
 
 from . import agents
@@ -115,8 +116,70 @@ def kept(f):
     return rec if isinstance(rec, dict) and "out" in rec else None
 
 
+# ── profiling: one line per model call, when TEXTFOLD_PROFILE names a file (evals/profile.py reads it) ───────
+# The task is told by the reply's shape (the schema each caller asks with), so no caller passes anything more;
+# tests/test_evals.py checks that every caller's schema is named here.
+_TASKS = [   # (the keys of a schema's properties, the task), most specific first
+    ({"paper_title", "section", "units"}, "translate"),
+    ({"section", "units"}, "ladder"),
+    ({"section"}, "ladder-section"),
+    ({"links"}, "links"),
+    ({"titles"}, "translate-titles"),
+    ({"units"}, "translate-relevel"),
+    ({"answer", "takeaway", "next"}, "ask"),
+    ({"answer", "takeaway"}, "record-ask"),
+    ({"opening", "texts", "closing"}, "record-digest"),
+    ({"opening", "parts", "closing"}, "record-compose"),
+    ({"ok"}, "connection-test"),
+]
+_PROFILE_LOCK = threading.Lock()
+
+
+def task_of(schema):
+    """The task a call is for, as its schema tells it: "ladder", "ask", ... or "other"."""
+    keys = set((schema or {}).get("properties") or {})
+    return next((t for k, t in _TASKS if k == keys), "other")
+
+
+def _rough_tokens(text):
+    """(notes._rough_tokens: a CJK character one token, four other characters one)"""
+    cjk = len(re.findall(r"[぀-ヿ㐀-鿿가-힯]", text or ""))
+    return cjk + (len(text or "") - cjk) // 4
+
+
+def _profile(spec, prompt, schema, system, secs, cached, rec, err):
+    path = os.environ.get("TEXTFOLD_PROFILE")
+    if not path:
+        return
+    out = (rec or {}).get("out")
+    row = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "task": task_of(schema),
+           "model": spec.get("id"), "kind": spec.get("kind"), "effort": spec.get("effort"), "tools": bool(spec.get("tools")),
+           "skill": (spec.get("skill") or {}).get("name"), "cached": bool(cached), "secs": round(secs, 3),
+           "prompt_chars": len(prompt), "system_chars": len(system or ""), "prompt_tokens": _rough_tokens(prompt) + _rough_tokens(system),
+           "reply_tokens": _rough_tokens(json.dumps(out, ensure_ascii=False)) if out is not None else 0,
+           "cost": (rec or {}).get("cost"), "note": (rec or {}).get("note"), "error": str(err)[:300] if err else None}
+    try:
+        with _PROFILE_LOCK, open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:   # profiling never fails a call
+        pass
+
+
 def call(prompt, schema, model, cache_dir: Path, force=False, timeout=900, system=SYSTEM):
     """(system: the generation's role unless a caller has another, as the questions about a paper do)"""
+    if not os.environ.get("TEXTFOLD_PROFILE"):
+        return _call(prompt, schema, model, cache_dir, force, timeout, system)
+    spec, t0 = spec_of(model), time.monotonic()
+    try:
+        rec, cached = _call(prompt, schema, spec, cache_dir, force, timeout, system)
+    except Exception as e:
+        _profile(spec, prompt, schema, system, time.monotonic() - t0, False, None, e)
+        raise
+    _profile(spec, prompt, schema, system, time.monotonic() - t0, cached, rec, None)
+    return rec, cached
+
+
+def _call(prompt, schema, model, cache_dir: Path, force=False, timeout=900, system=SYSTEM):
     spec = spec_of(model)
     if spec.get("skill"):
         from . import codex_skills
@@ -172,7 +235,6 @@ def as_answered(ex, fn, items, log=None, model=""):
     job's progress then counts every reply, where one slow call first in line held it at 0 while the others were in
     (reported: ladder 0/14 for minutes). While none comes back, the log says so once a minute, the model named."""
     from concurrent.futures import FIRST_COMPLETED, wait
-    import time
     pending, since = {ex.submit(fn, x) for x in items}, time.time()
     while pending:
         done, pending = wait(pending, timeout=WAIT_NOTE, return_when=FIRST_COMPLETED)

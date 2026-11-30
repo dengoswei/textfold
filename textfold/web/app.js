@@ -146,11 +146,15 @@
   function jobFor(pid) { return jobs.find((j) => j.pid === pid && live(j)); }
   function pct(j) { return j.total ? Math.round((100 * j.done) / j.total) : (j.stage === 'done' ? 100 : 6); }
   const ind = (j) => j.kind === 'record' && live(j);   // (a record being written: no steps to count, the bar runs)
-  // where a job is: its stage and count, or that it is stopping
+  // where a job is: its stage and count, or that it is stopping; the engine's, how long it has run from its first
+  // minute, and how long its engine has written nothing from the second, so a slow conversion is told from a stuck one (#113)
+  const mins = (s) => new Intl.NumberFormat(I18N.htmlLang(uiLang), { style: 'unit', unit: 'minute', unitDisplay: 'short' }).format(Math.floor(s / 60));
   const stageOf = (j, T) => {
     const st = j.stage === 'convert' && j.file && !/\.pdf$/i.test(j.file) ? 'convert-file' : j.stage;   // a Word file, a picture
     if (j.kind === 'record' && !j.stopping) return T.nb_stage_write;
-    return j.stopping ? T.stopping : `${T.stages[st] || (T.pstages || {})[st] || st}${j.total ? ` ${j.done}/${j.total}` : ''}`;
+    if (j.stopping) return T.stopping;
+    const ran = j.ran >= 60 ? ` · ${mins(j.ran)}` : '', quiet = j.quiet >= 120 ? ` · ${T.job_quiet.replace('{t}', mins(j.quiet))}` : '';
+    return `${T.stages[st] || (T.pstages || {})[st] || st}${j.total ? ` ${j.done}/${j.total}` : ''}${ran}${quiet}`;
   };
   const stopBtn = (j, T) => `<button type="button" class="sb-stop" data-stop="${j.id}" title="${esc(T.stop)}" aria-label="${esc(T.stop)}"${j.stopping ? ' disabled' : ''}><i></i></button>`;
   const progress = (j, T) => `<span class="sb-prog${ind(j) ? ' ind' : ''}"><i style="width:${pct(j)}%"></i></span><span class="sb-stage">${esc(stageOf(j, T))}${j.lang ? ` · ${esc(nameOf(j.lang))}` : ''}</span>`;
@@ -1466,7 +1470,8 @@
     // A translation stored with paragraphs it has none for (PAPER.gaps: a call that failed, a paragraph the model left
     // out; or made before TextFold asked for them again): they are asked for as it is opened, with the model in use, the
     // rest kept. Once a visit for as many as there are, so one that will not translate is not asked for at every
-    // opening; the language menu asks again (asked).
+    // opening; the language menu asks again (asked). The text's own levels the same (store.assemble: what a generation
+    // came back without, a limit reached part-way through a book, #151), in words of their own.
     function fillGaps(lang, asked) {
       const n = (PAPER.gaps || {})[lang], key = `tf-gaps:${PAPER.id}:${lang}`;
       if (!n || jobFor(PAPER.id) || !modelName) return;
@@ -1474,7 +1479,7 @@
       try { tried = sessionStorage.getItem(key); } catch { /* private window */ }
       if (!asked && tried === String(n)) return;
       try { sessionStorage.setItem(key, String(n)); } catch { /* private window */ }
-      const update = toastFor(lang, t().gaps_filling.replace('{n}', n));
+      const update = toastFor(lang, t()[lang === PAPER.lang ? 'gaps_own_filling' : 'gaps_filling'].replace('{n}', n));
       submit(PAPER.id, lang, false, update).catch(update.fail);
     }
     window.DRApp = {

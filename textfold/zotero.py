@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import engine, pdf, store
+from . import atomic, engine, pdf, store
 from .fetch import UA
 
 ZOTERO = "http://localhost:23119"
@@ -284,10 +284,7 @@ def link(lib, key, pid, title, record=None):
         except (OSError, ValueError):
             data = {}
         data[f"{lib}/{key}"] = {"paper": pid, "title": title, **({"record": record} if record else {})}
-        f.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(f)
+        atomic.write_json(f, data, indent=1)
 
 
 def apply(pid):
@@ -314,5 +311,5 @@ def apply(pid):
         meta["abs_url"] = rec.get("url") or f"https://doi.org/{rec['doi']}"
     meta["label"] = f"Zotero · {rec.get('citekey') or (meta.get('source') or {}).get('name') or meta['title']}"
     meta["zotero"] = {"library": lib, "item": key, "citekey": rec.get("citekey", "")}
-    mf.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    atomic.write_json(mf, meta)   # (a list read meanwhile never finds half of it)
     return True

@@ -18,7 +18,7 @@ import re
 import time
 import uuid
 
-from . import fold, langs, ladder, library, llm, local, notes, store
+from . import atomic, fold, langs, ladder, library, llm, local, notes, store
 from .tokens import plain
 
 WORDS = {
@@ -644,8 +644,7 @@ def save_template(op, tid="", name="", prompt=""):
             t.update(name=name, prompt=prompt)
         else:
             own.append({"id": "t-" + uuid.uuid4().hex[:8], "name": name, "prompt": prompt})
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"templates": own}, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic.write_json(f, {"templates": own}, indent=1)
     return own
 
 
@@ -725,7 +724,7 @@ def make(items, ui="en", kind="digest", question="", spec=None, when=None, stop=
     store.put_asset(pid, "obsidian.md", text.encode("utf-8"))
     meta = json.loads(store.read_text(store.pdir(pid) / "meta.json"))
     meta["summary"]["obsidian"] = name
-    (store.pdir(pid) / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    atomic.write_json(store.pdir(pid) / "meta.json", meta, indent=2)
     return pid, meta["title"]
 
 

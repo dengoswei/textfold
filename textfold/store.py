@@ -20,10 +20,11 @@ import locale
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
-from . import ladder, langs
+from . import atomic, ladder, langs
 from ._storage_layout import DirectoryFiles
 from .storage import DocumentStore, LocalDirectoryBackend
 
@@ -49,12 +50,10 @@ def read_text(f):
         except (UnicodeDecodeError, LookupError):
             return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-        tmp = Path(f).with_name(Path(f).name + ".utf8")
         try:   # once: from now on it reads as UTF-8
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, f)
+            atomic.write_text(f, text)
         except OSError:
-            tmp.unlink(missing_ok=True)
+            pass
         return text
     return text.replace("\r\n", "\n").replace("\r", "\n")
 from .fetch import paper_id
@@ -242,7 +241,12 @@ def pdir(pid):
     return library_root() / "papers" / pid
 
 
+LAYER_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}")   # en, tr-<lang>: a file's name, never a path
+
+
 def _file(pid, name):
+    if not LAYER_NAME.fullmatch(name or ""):
+        raise ValueError(f"not a layer: {name!r}")
     return pdir(pid) / "layers" / f"{name}.json"
 
 
@@ -259,11 +263,7 @@ def write(pid, name, data):
         with edit(pid, create=True) as saved:
             saved.layers[name] = data
         return
-    f = _file(pid, name)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(f)
+    atomic.write_json(_file(pid, name), data)   # (two writers of one layer at once: each its own temporary file)
 
 
 def stamp():
@@ -399,6 +399,8 @@ def assemble(pid, only=None):
         if only is not None and lang not in only:
             continue
         tr = read(pid, f"tr-{lang}")
+        if tr is None:   # (taken away since languages() looked: a translation deleted, the paper converted again)
+            continue
         if lang == base and (not en or tr.get("base") != en["version"]):
             continue   # a translation into the text's own language (before 0.10.33): read while its ladder stands
         apply_tr(doc, lang, tr)
@@ -434,30 +436,55 @@ def papers():
                         'authors': i.meta.get('authors', []), 'langs': i.languages,
                         'updated': i.updated, 'notes': i.note_count, **summary_of(i.meta)} for i in repository().list()],
                       key=lambda item: -item['updated'])
-    """Every paper on disk, newest layer first."""
-    out = []
+    """Every paper on disk, newest layer first. A folder that does not read (its meta.json cut short) is left out of
+    the list, and said, rather than the list failing."""
+    out, seen = [], set()
     root = library_root() / "papers"
     for d in root.iterdir() if root.exists() else []:
-        mf = d / "meta.json"
-        if d.name.startswith(".") or not mf.exists():
+        if d.name.startswith(".") or not (d / "meta.json").exists():
             continue
-        meta = json.loads(read_text(mf))
-        en = read(d.name, "en")
-        base = text_lang(d.name, en)
-        langs_ = list(dict.fromkeys(([base] if en else []) + languages(d.name)))
-        titles = {}
-        for lang in languages(d.name):
-            t = (read(d.name, f"tr-{lang}") or {}).get("title")
-            if t:
-                titles[lang] = t
-        mtimes = [f.stat().st_mtime for f in (d / "layers").glob("*.json")] if (d / "layers").exists() else []
-        nf = d / "notes.json"
-        out.append({"id": d.name, "title": meta["title"], "titles": titles, "authors": meta.get("authors", []),
-                    "langs": langs_, "updated": max(mtimes) if mtimes else mf.stat().st_mtime,
-                    "notes": len(json.loads(read_text(nf)).get("notes", [])) if nf.exists() else 0,
-                    **({"zotero": True} if meta.get("zotero") else {}), **({"pending": True} if pending(d.name, meta, en) else {}),
-                    **summary_of(meta)})
+        seen.add(d)
+        try:
+            out.append(dict(_row(d)))
+        except Exception as e:
+            print(f"papers/{d.name} left out of the list: {type(e).__name__}: {e}", flush=True)
+    with _ROWS_LOCK:
+        for d in [d for d in _ROWS if d not in seen]:   # (deleted, or another library's)
+            _ROWS.pop(d, None)
     return sorted(out, key=lambda p: -p["updated"])
+
+
+_ROWS = {}   # a paper's folder -> (the times of the files its row is read from, its row in the list)
+_ROWS_LOCK = threading.Lock()
+
+
+def _row(d):
+    """A paper's row of the list, read again only once its meta.json, source.html, layers or notes have changed."""
+    mf, src, nf, layers = d / "meta.json", d / "source.html", d / "notes.json", d / "layers"
+    times = lambda f: (f.stat().st_mtime_ns, f.stat().st_size) if f.exists() else 0   # (the size too: a coarse clock)
+    key = (times(mf), times(src), times(nf), tuple(sorted((f.name, times(f)) for f in layers.glob("*.json"))) if layers.exists() else ())
+    with _ROWS_LOCK:
+        hit = _ROWS.get(d)
+    if hit and hit[0] == key:
+        return hit[1]
+    meta = json.loads(read_text(mf))
+    en = read(d.name, "en")
+    base = text_lang(d.name, en)
+    langs_ = list(dict.fromkeys(([base] if en else []) + languages(d.name)))
+    titles = {}
+    for lang in languages(d.name):
+        t = (read(d.name, f"tr-{lang}") or {}).get("title")
+        if t:
+            titles[lang] = t
+    mtimes = [f.stat().st_mtime for f in layers.glob("*.json")] if layers.exists() else []
+    row = {"id": d.name, "title": meta["title"], "titles": titles, "authors": meta.get("authors", []),
+           "langs": langs_, "updated": max(mtimes) if mtimes else mf.stat().st_mtime,
+           "notes": len(json.loads(read_text(nf)).get("notes", [])) if nf.exists() else 0,
+           **({"zotero": True} if meta.get("zotero") else {}), **({"pending": True} if pending(d.name, meta, en) else {}),
+           **summary_of(meta)}
+    with _ROWS_LOCK:
+        _ROWS[d] = (key, row)
+    return row
 
 
 def summary_of(meta):

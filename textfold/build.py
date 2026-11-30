@@ -138,7 +138,15 @@ def payload(doc, app, katex=None, saved=None, pdf=None, mermaid=None):
         data["pdfAt"] = pdf
     if saved:   # saved from the reader: its notes (kept apart from any other page's in the viewer's browser), its language
         data.update(saved)
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    return inline_json(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+
+
+def inline_json(text):
+    """JSON set inside a <script> block: "<", ">" and "&" as the escapes JSON.parse reads back as them, so that nothing in
+    it ("</script>", "<!--<script>" in a title) ends the block or changes how it is read; U+2028 and U+2029 too, which
+    JavaScript before 2019 took for line ends. (Outside a string JSON has none of them.)"""
+    return (text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+            .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
 
 
 def page(doc, app=False, assets=None, saved=None, pdf=None):

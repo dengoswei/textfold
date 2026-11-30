@@ -2,18 +2,16 @@
 network that drops a connection now and then is asked again, rather than ending the import."""
 import email.utils
 import http.client
-import json
 import re
 import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 from html import unescape
 from pathlib import Path
 
-from . import __version__
+from . import __version__, atomic
 
 UA = {"User-Agent": f"TextFold/{__version__} (research prototype; github.com/chenxiachan/textfold)"}
 
@@ -94,9 +92,7 @@ def fetch(pid, root: Path, force=False):
         html, final = src.read_bytes(), ""
     else:
         html, final = get(f"https://arxiv.org/html/{pid}")
-        tmp = src.with_name(f"source.html.{uuid.uuid4().hex[:8]}.part")   # (never half a page, if the disk fails)
-        tmp.write_bytes(html)
-        tmp.replace(src)
+        atomic.write_bytes(src, html)   # (never half a page, if the disk fails)
     abs_html = get(f"https://arxiv.org/abs/{pid}")[0].decode("utf-8", "replace")
     metas = re.findall(r'<meta name="citation_(\w+)" content="([^"]*)"', abs_html)
     lic = re.search(r'href="(https?://(?:arxiv\.org/licenses|creativecommons\.org)[^"]+)"', abs_html)
@@ -111,7 +107,7 @@ def fetch(pid, root: Path, force=False):
         "html_url": final or f"https://arxiv.org/html/{pid}{version.group(1) if version else ''}",
         "license": lic.group(1) if lic else "",
     }
-    meta_f.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    atomic.write_json(meta_f, meta, indent=2)
     return d
 
 
@@ -135,9 +131,7 @@ def fetch_images(srcs, base_url, out_dir: Path):
         if f is None:
             data, kept = picture.compact(get(urllib.parse.urljoin(base_url, s))[0], name)
             f = out_dir / kept
-            tmp = f.with_name(f"{f.name}.{uuid.uuid4().hex[:8]}.part")   # (a page built meanwhile never finds half a picture)
-            tmp.write_bytes(data)
-            tmp.replace(f)
+            atomic.write_bytes(f, data)   # (a page built meanwhile never finds half a picture)
         return s, f"{out_dir.name}/{f.name}"
 
     with ThreadPoolExecutor(4) as ex:

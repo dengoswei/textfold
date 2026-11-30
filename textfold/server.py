@@ -68,6 +68,8 @@
   POST /api/ask               {paper, id, question, req, tools}: the model answers a note's question; the answer is stored in it
                               (tools: an agent on this computer looks it up on the web with its own tools: agents.py)
   POST /api/ask/stop          {req}: that question stopped: its answer, when it comes, is not stored
+  POST /api/ask/skills        the skills Codex has on, to ask a question with one ({skills}; the body is not read; 400:
+                              questions are not answered by Codex)
   POST /api/record            {items: [{paper, note}], ui, kind: "digest" | "ask", question}: a document of the library made
                               of those notes, in its folder of records, as a job (the sidebar shows it being written; its
                               pid once done): the overview the model writes of them (without a model, the notes alone), or
@@ -96,10 +98,12 @@
   POST /api/zotero/read        {item: "<lib>/<key>", lang}: an item read. {ref} for its paper online, generated as a
                                link is; else its file, taken as a file dropped on the landing is (/api/files' reply)
 
-Loopback only, and POSTs from other origins are refused. A request addressed to any name but this computer's own
-(localhost, 127.0.0.1, [::1]) is answered 421 and nothing else: a web page that points its own domain at 127.0.0.1 (DNS
-rebinding) is the same origin as its requests to the browser, so only the name they carry tells them apart. Settings and
-keys live in ~/.textfold/settings.json (mode 600), never in the project folder, which may be synced or shared.
+Loopback only, and POSTs from other origins are refused (a page on another port of this computer is one), as is a
+POST whose body is said to be other than JSON, but for a file's bytes (/api/files, /api/pdf/<id>). A request addressed
+to any name but this computer's own (localhost, 127.0.0.1, [::1]) is answered 421 and nothing else: a web page that
+points its own domain at 127.0.0.1 (DNS rebinding) is the same origin as its requests to the browser, so only the name
+they carry tells them apart. Settings and keys live in ~/.textfold/settings.json (mode 600), never in the project
+folder, which may be synced or shared.
 """
 import base64
 import hashlib
@@ -117,6 +121,8 @@ import traceback
 import urllib.parse
 import urllib.request
 import uuid
+from collections import OrderedDict
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -226,6 +232,7 @@ class Jobs:
 
     def __init__(self):
         self.items, self.q, self.eq = {}, queue.Queue(), queue.Queue()
+        self.lock = threading.Lock()   # (looking for the same job and making a new one: one request at a time)
         self.stops = {}   # job id -> threading.Event, set when the reader stops it (kept out of the job: it is sent as JSON)
         self.pending = {}  # files that wait for the engine to be installed: pid -> (file, name, lang)
         for side in (store.DATA / "uploads").glob("*.json"):   # (kept beside each, so a restart forgets none)
@@ -239,27 +246,41 @@ class Jobs:
         threading.Thread(target=self.work, daemon=True).start()
         threading.Thread(target=self.work_engine, daemon=True).start()
 
-    def _new(self, q, **kw):
+    KEPT = 600   # a finished job's seconds in the list (list), after which it is let go
+
+    def _new(self, q, **kw):   # (under self.lock)
         job = {"id": uuid.uuid4().hex[:10], "kind": "generate", "pid": "", "lang": "", "force": False, "status": "queued",
                "stage": "queued", "done": 0, "total": 0, "error": "", "log": [], "created": time.time(), "finished": None, **kw}
-        self.items[job["id"]] = job
-        self.stops[job["id"]] = threading.Event()
+        self._add(job)
         q.put(job["id"])
         return job
 
+    def _add(self, job):   # (under self.lock) the jobs finished long enough ago that the list no longer shows them, let go
+        now = time.time()
+        for j in list(self.items.values()):
+            if j["status"] not in ("queued", "running") and j["finished"] and now - j["finished"] > self.KEPT:
+                self.items.pop(j["id"], None)
+                self.stops.pop(j["id"], None)
+        self.items[job["id"]] = job
+        self.stops[job["id"]] = threading.Event()
+
     def _same(self, **kw):   # the same request already waiting or running (and not being stopped) is that job
-        return next((j for j in self.items.values() if j["status"] in ("queued", "running") and not j.get("stopping")
+        return next((j for j in list(self.items.values()) if j["status"] in ("queued", "running") and not j.get("stopping")
                      and all(j.get(k) == v for k, v in kw.items())), None)
+
+    def _once(self, q, same, **kw):
+        with self.lock:
+            return self._same(**same) or self._new(q, **kw)
 
     def submit(self, ref, lang, force, attach=None):
         pid = store.resolve(ref)
-        return self._same(kind="generate", pid=pid, lang=lang) or self._new(self.q, pid=pid, lang=lang, force=bool(force), attach=attach)
+        return self._once(self.q, {"kind": "generate", "pid": pid, "lang": lang}, pid=pid, lang=lang, force=bool(force), attach=attach)
 
     def convert(self, pid, file, name, lang, tier=None, replace=False):
         """A file through the engine (then generated): file is on disk; replace converts a stored one again."""
         tier = engine.tier_for(file, tier or models.load_settings().get("pdf_tier") or "fast")
-        return self._same(kind="convert", pid=pid) or self._new(self.eq, kind="convert", pid=pid, lang=lang, file=str(file), name=name,
-                                                                title=name, tier=tier, replace=bool(replace))
+        return self._once(self.eq, {"kind": "convert", "pid": pid}, kind="convert", pid=pid, lang=lang, file=str(file), name=name,
+                          title=name, tier=tier, replace=bool(replace))
 
     def wait_for_engine(self, pid, file, name, lang):
         """A file kept until the engine is installed (then converted), with a note of its name and language beside it."""
@@ -280,8 +301,9 @@ class Jobs:
         is kept."""
         job = {"id": uuid.uuid4().hex[:10], "kind": "record", "pid": "", "lang": "", "force": False, "status": "running",
                "stage": "write", "done": 0, "total": 0, "error": "", "log": [], "created": time.time(), "finished": None, "title": title}
-        self.items[job["id"]] = job
-        self.stops[job["id"]] = stop = threading.Event()
+        with self.lock:
+            self._add(job)
+        stop = self.stops[job["id"]]
 
         def run():
             try:
@@ -303,7 +325,7 @@ class Jobs:
         return job
 
     def install_engine(self):
-        return self._same(kind="install") or self._new(self.eq, kind="install", title="PDF engine")
+        return self._once(self.eq, {"kind": "install"}, kind="install", title="PDF engine")
 
     def superseded(self, pid):
         """A document about to be converted again: the languages it has, is being generated in, and its edited text
@@ -382,8 +404,8 @@ class Jobs:
 
     def work(self):
         while True:
-            job = self.items[self.q.get()]
-            if job["status"] == "stopped":
+            job = self.items.get(self.q.get())
+            if not job or job["status"] == "stopped":   # (stopped while queued: let go since, perhaps)
                 continue
             job.update(status="running", started=time.time())
             stop = self.stops[job["id"]]
@@ -455,8 +477,8 @@ class Jobs:
 
     def work_engine(self):
         while True:
-            job = self.items[self.eq.get()]
-            if job["status"] == "stopped":
+            job = self.items.get(self.eq.get())
+            if not job or job["status"] == "stopped":
                 continue
             job.update(status="running", started=time.time(), said=time.time())
             stop = self.stops[job["id"]]
@@ -506,7 +528,7 @@ class Jobs:
                 return j
             ran = {"ran": int(now - j["started"])}
             return {**j, **ran, **({"quiet": int(now - j.get("said", j["started"]))} if j["kind"] == "convert" else {})}
-        return [shown(j) for j in list(self.items.values()) if j["status"] in ("queued", "running") or now - (j["finished"] or now) < 600]
+        return [shown(j) for j in list(self.items.values()) if j["status"] in ("queued", "running") or now - (j["finished"] or now) < self.KEPT]
 
 
 NUMBERS = re.compile(r"0x[0-9a-fA-F]+|\d+")   # (what differs between two copies of one warning: an object's address)
@@ -590,7 +612,9 @@ def take_pdf(jobs, data, headers):
     return {"needs": "engine", "upload": pid, "name": name, "engine": engine.status()}, 200
 
 
-PAGES = {}  # pid -> (signature of its layers and template, rendered page)
+PAGES = OrderedDict()  # pid -> (signature of its layers and template, rendered page): the last few opened (PAGES_KEPT)
+PAGES_KEPT = 8
+PAGES_LOCK = threading.Lock()
 RELAYOUT = threading.Lock()
 
 
@@ -611,12 +635,16 @@ def reader_page(pid):
     sig = tuple(sorted((f.name, f.stat().st_mtime) for f in layers.glob("*.json"))) if layers.exists() else ()
     sig += ((build.WEB / "template.html").stat().st_mtime, library.name_of(pid))  # a changed page template, or name, re-renders too
     gone = store.pdir(pid) / ids.FILE
-    sig += (gone.stat().st_mtime_ns if gone.exists() else 0,)
-    sig += tuple((name, (build.WEB / name).stat().st_mtime_ns) for name in STATIC)
+    sig += tuple(f.stat().st_mtime_ns if f.exists() else 0 for f in (gone, store.pdir(pid) / "meta.json", store.pdir(pid) / "source.html"))
+    sig += tuple((name, (build.WEB / name).stat().st_mtime_ns) for name in STATIC)   # (meta.json: a title Zotero gave it, zotero.apply)
     hit = PAGES.get(pid)
     if not hit or hit[0] != sig:
         hit = (sig, build.page(assembled(pid), app=True))
+    with PAGES_LOCK:   # (the newest last; the oldest let go)
+        PAGES.pop(pid, None)
         PAGES[pid] = hit
+        for old in list(PAGES)[:-PAGES_KEPT]:
+            PAGES.pop(old, None)
     return hit[1]
 
 
@@ -645,14 +673,14 @@ def app_boot(jobs):
 def landing_page(jobs):
     boot = app_boot(jobs)
     t = build.app_assets((build.WEB / "app.html").read_text(encoding="utf-8"))
-    return t.replace("{{HEAD}}", build.fonts_head(build.APP_ASSETS)).replace("{{BOOT}}", json.dumps(boot, ensure_ascii=False).replace("</", "<\\/"))
+    return t.replace("{{HEAD}}", build.fonts_head(build.APP_ASSETS)).replace("{{BOOT}}", build.inline_json(json.dumps(boot, ensure_ascii=False)))
 
 
 def notes_page(jobs):
     """The notes page, in the app as the landing is: the sidebar beside it, the language at the top."""
     t = build.app_assets((build.WEB / "notes.html").read_text(encoding="utf-8"))
     boot = app_boot(jobs)
-    return t.replace("{{HEAD}}", build.fonts_head(build.APP_ASSETS)).replace("{{BOOT}}", json.dumps(boot, ensure_ascii=False).replace("</", "<\\/"))
+    return t.replace("{{HEAD}}", build.fonts_head(build.APP_ASSETS)).replace("{{BOOT}}", build.inline_json(json.dumps(boot, ensure_ascii=False)))
 
 
 LOCAL_NAMES = ("localhost", "127.0.0.1", "[::1]")
@@ -663,6 +691,18 @@ def addressed_here(host):
     browser send, even once its domain points at 127.0.0.1."""
     m = re.fullmatch(r"(\[[0-9a-f:.]+\]|[^:\[\]]+)(?::\d{1,5})?", (host or "").strip().lower())
     return bool(m) and m.group(1) in LOCAL_NAMES
+
+
+def own_origin(origin, host):
+    """Whether a request's Origin is this server's own page: http, a name of this computer and the port the request was
+    addressed to (a page another program serves on another port of this computer is another site)."""
+    m = re.fullmatch(r"(\[[0-9a-f:.]+\]|[^:\[\]]+)(?::(\d{1,5}))?", (host or "").strip().lower())
+    o = re.fullmatch(r"http://(\[[0-9a-f:.]+\]|[^:/\[\]]+)(?::(\d{1,5}))?", (origin or "").strip().lower())
+    return bool(m and o) and m.group(1) in LOCAL_NAMES and o.group(1) in LOCAL_NAMES and \
+        int(m.group(2) or 80) == int(o.group(2) or 80)
+
+
+RAW_POSTS = re.compile(r"/api/files|/api/pdfs|/api/pdf/[\w.-]+")   # (a file's bytes, not JSON)
 
 
 def make_handler(jobs):
@@ -693,9 +733,6 @@ def make_handler(jobs):
                     return self.send(200, notes_page(jobs), "text/html; charset=utf-8")
                 if u.path == "/api/notes":
                     return self.json(record.everything(listed()))
-                if u.path == "/api/ask/skills":
-                    from . import codex_skills
-                    return self.json({"skills": codex_skills.list_enabled(models.ask_spec())})
                 if u.path == "/api/bridge":
                     return self.json(bridges.bridge_status(fresh=True))
                 if u.path == "/api/openrouter/minted":   # the app, waiting while the system browser authorises
@@ -704,13 +741,14 @@ def make_handler(jobs):
                     code = (parse_qs(u.query).get("code") or [""])[0]
                     desktop = bridges.for_desktop()
                     key, err, back = bridges.openrouter_finish(code)
-                    back = back if back.startswith("/") else "/"
+                    # (a path of this server's only: "//host" or "/\host" is another site's, and a browser drops tabs and line ends)
+                    back = back if re.match(r"/(?![/\\])", back or "") and not re.search(r"[\x00-\x20\x7f]", back) else "/"
                     to = f"{back}#or-minted" if key else f"{back}#or-failed={quote(err or '')}"
                     if desktop:   # this tab is the system browser's: the app, waiting for the key, takes it from here
                         page = (f'<!doctype html><meta charset="utf-8"><title>TextFold</title><body style="font-family:system-ui;'
                                 f'display:grid;place-items:center;height:100vh;margin:0;background:#FAF9F7;color:#1f1d1a">'
                                 f'<div style="text-align:center;line-height:1.7"><h2>{"✓" if key else "✕"} OpenRouter</h2>'
-                                f'<p style="color:#6b6558">{"回到 TextFold 即可，本页可以关闭。<br>Return to TextFold; this tab can be closed." if key else (err or "")}</p></div>')
+                                f'<p style="color:#6b6558">{"回到 TextFold 即可，本页可以关闭。<br>Return to TextFold; this tab can be closed." if key else escape(err or "")}</p></div>')
                         return self.send(200, page, "text/html; charset=utf-8")
                     page = (f'<!doctype html><meta charset="utf-8"><title>TextFold</title><body style="font-family:system-ui;'
                             f'display:grid;place-items:center;height:100vh;margin:0;background:#FAF9F7;color:#1f1d1a">'
@@ -813,6 +851,8 @@ def make_handler(jobs):
                     sents = [int(x) for x in (q.get("sents") or [""])[0].split(",") if x.strip().isdigit()]
                     if not store.valid_id(pid) or not (store.pdir(pid) / "meta.json").exists():
                         return self.json({"error": "no such paper"}, 404)
+                    if lang not in langs.LANGS:
+                        return self.json({"error": f"unknown language {lang}"}, 400)
                     try:
                         return self.json(corrections.text_of(pid, lang, unit, sents))
                     except ValueError as e:
@@ -849,8 +889,12 @@ def make_handler(jobs):
                 return self.json({"error": "misdirected"}, 421)
             u = urlparse(self.path)
             origin = self.headers.get("Origin")
-            if origin and urlparse(origin).hostname not in ("localhost", "127.0.0.1"):
-                return self.json({"error": "forbidden"}, 403)  # another site may not drive this server
+            if origin and not own_origin(origin, self.headers.get("Host")):
+                return self.json({"error": "forbidden"}, 403)  # another site may not drive this server (another port's too)
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype and ctype != "application/json" and not RAW_POSTS.fullmatch(u.path):
+                # (a form's or text/plain body needs no preflight: a page elsewhere could send one, JSON only cannot)
+                return self.json({"error": "unsupported content type"}, 415)
             try:
                 size = int(self.headers.get("Content-Length") or 0)
                 m = re.fullmatch(r"/api/pdf/([\w.-]+)", u.path)
@@ -866,7 +910,12 @@ def make_handler(jobs):
                     return self.json(*take_file(jobs, self.rfile.read(size), self.headers))
                 if size > 12_000_000:   # a Markdown file is far smaller; this is a request gone wrong
                     return self.json({"error": "too-large"}, 413)
-                body = json.loads(self.rfile.read(size) or b"{}")
+                try:
+                    body = json.loads(self.rfile.read(size) or b"{}")
+                except ValueError:
+                    body = None
+                if not isinstance(body, dict):   # ([] or "x": no route reads anything but an object)
+                    return self.json({"error": "the body is not a JSON object"}, 400)
                 s = models.load_settings()
                 if u.path == "/api/storage":
                     try:
@@ -876,8 +925,10 @@ def make_handler(jobs):
 
                 if u.path == "/api/generate":
                     lang = body.get("lang") or None   # (none: the language it is written in, its own levels)
-                    if lang is not None and lang not in langs.LANGS:
+                    if lang is not None and not (isinstance(lang, str) and lang in langs.LANGS):
                         return self.json({"error": f"unknown language {lang}"}, 400)
+                    if not isinstance(body.get("paper", ""), str):
+                        return self.json({"error": "bad-ref"}, 400)
                     try:
                         job = jobs.submit(body.get("paper", ""), lang, body.get("force"))
                     except ValueError as e:   # not a paper's reference, or (a DOI) none Europe PMC can read in full
@@ -919,7 +970,7 @@ def make_handler(jobs):
                             return self.json({"error": str(error), "code": getattr(error, "code", "")}, 400)
                     return self.json(jobs.install_engine())
                 if u.path == "/api/engine/remove":
-                    if any(j["kind"] in ("install", "convert") and j["status"] in ("queued", "running") for j in jobs.items.values()):
+                    if any(j["kind"] in ("install", "convert") and j["status"] in ("queued", "running") for j in list(jobs.items.values())):
                         return self.json({"error": "busy"}, 409)
                     return self.json(engine.uninstall())
                 if u.path == "/api/convert":   # a stored PDF (or picture) converted again, at another tier (its levels follow)
@@ -929,8 +980,11 @@ def make_handler(jobs):
                         return self.json({"error": "no such PDF"}, 404)
                     if not engine.where():
                         return self.json({"error": "needs-engine"}, 409)
+                    lang = body.get("lang") or None
+                    if lang is not None and not (isinstance(lang, str) and lang in langs.LANGS):
+                        return self.json({"error": f"unknown language {lang}"}, 400)
                     name = json.loads(store.read_text(store.pdir(pid) / "meta.json")).get("source", {}).get("name") or "document.pdf"
-                    return self.json(jobs.convert(pid, src, name, body.get("lang") or None, tier, replace=True))
+                    return self.json(jobs.convert(pid, src, name, lang, tier, replace=True))
                 if u.path == "/api/jobs/stop":
                     job = jobs.stop(body.get("id", ""))
                     return self.json(job) if job else self.json({"error": "no such job"}, 404)
@@ -982,6 +1036,8 @@ def make_handler(jobs):
                     pid, lang = str(body.get("id") or ""), str(body.get("lang") or "")
                     if not store.valid_id(pid) or not (store.pdir(pid) / "meta.json").exists():
                         return self.json({"error": "no such paper"}, 404)
+                    if lang not in langs.LANGS:
+                        return self.json({"error": f"unknown language {lang}"}, 400)
                     if any(j["pid"] == pid and j["status"] in ("queued", "running") for j in jobs.list()):
                         return self.json({"error": "busy"}, 409)
                     try:
@@ -1057,8 +1113,9 @@ def make_handler(jobs):
                     if not many and there[0] in live:
                         return self.json({"error": "busy"}, 409)
                     deleted = [p for p in there if p not in live]
-                    for pid in deleted:   # (its place in the library goes with it, for an Undo)
-                        store.trash(pid, library.forget(pid))
+                    for pid in deleted:   # (its place in the library goes with it, for an Undo; forgotten once it is moved)
+                        store.trash(pid, library.placement(pid))
+                        library.forget(pid)
                         PAGES.pop(pid, None)
                     if not many:
                         return self.json(listed())
@@ -1110,6 +1167,14 @@ def make_handler(jobs):
                         except RuntimeError:   # a question, and no model to answer it: said at once
                             return self.json({"error": "no-model"}, 503)
                     return self.json(jobs.record(body.get("items"), ui, kind, question, title, template))
+                if u.path == "/api/ask/skills":   # (a POST: it starts Codex, which no page elsewhere may make it do)
+                    from . import codex_skills
+                    try:
+                        return self.json({"skills": codex_skills.list_enabled(models.ask_spec())})
+                    except ValueError as e:   # no Codex model for questions
+                        return self.json({"error": str(e)}, 400)
+                    except Exception as e:
+                        return self.json({"error": str(e)[:600]}, 502)
                 if u.path == "/api/ask/stop":
                     notes.stop(str(body.get("req") or "")[:40])
                     return self.json({"ok": True})

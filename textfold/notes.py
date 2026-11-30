@@ -123,6 +123,9 @@ def delete(pid, nid):
 ASK_SCHEMA = {"type": "object", "properties": {
     "answer": {"type": "string"}, "takeaway": {"type": "string"},
     "next": {"type": "array", "items": {"type": "string"}}}, "required": ["answer", "takeaway", "next"]}
+# a long text's first call, from its map: the paragraphs whose words it needs too (need; an empty list when none), which
+# a second call gives it with ASK_SCHEMA, so that it asks once at most (optional: Codex's strict output lists it anyway)
+ASK_MAP_SCHEMA = {**ASK_SCHEMA, "properties": {**ASK_SCHEMA["properties"], "need": {"type": "array", "items": {"type": "string"}}}}
 
 
 def turns(note):
@@ -180,9 +183,18 @@ and each page you drew on is given where you use it, as a Markdown link [its tit
 comes first."""
 
 
-FULL_TOKENS = 60000   # the paper in full for every question, when it is no longer: about 240,000 characters of English
-                      # or 60,000 of Chinese, which a model of 128k tokens reads with room left to answer
+FULL_TOKENS = 20000   # the paper in full for every question, when it is no longer (a paper's body, most often): about
+                      # 80,000 characters of English or 20,000 of Chinese. A longer text, a book, is given as its map
+                      # (MAP_TOKENS) and the paragraphs the question needs, in the authors' words (see prompt)
 FULL_HEAD = "The paper in full, section by section, each paragraph in the authors' words after its number:"
+MAP_HEAD = ("The paper's map, section by section (§1, §2...): each section's summary, then each paragraph's point after its "
+            "number (a line written by a model, or the paragraph's first words). The authors' own words of the paragraphs "
+            "the question needs are given below the map.")
+MAP_TOKENS = 15000    # the map at most: a long text keeps every section, fewer paragraphs' points each (_map)
+NEAR = 2              # the paragraphs either side of a selected one, given in the authors' words with it
+SECTION_TOKENS = 6000  # a selected section's own paragraphs in the authors' words, at most (the best for the question first)
+OPEN_TOKENS = 12000   # the paragraphs a second call is given in the authors' words, at most (open)
+OPEN_MOST = 12        # the paragraphs (or sections) the model may ask for by number
 TOO_LONG = re.compile(r"context[ _-]?(length|window|limit)|maximum context|too many tokens|token limit|reduce the length"
                       r"|(prompt|input|request) is too (long|large)|HTTP 413", re.I)
 
@@ -193,113 +205,209 @@ def _rough_tokens(text):
     return cjk + (len(text) - cjk) // 4
 
 
-def _full(doc, tag):
-    """The paper in full, its paragraphs numbered in order (tag), under its sections' titles; None when it is longer
-    than FULL_TOKENS."""
-    units, atoms = doc["units"], doc["atoms"]
-    secs, seen = [], set()
+def _sections(doc):
+    """The paper's sections with their paragraphs, in reading order, and last, untitled, the paragraphs no section has."""
+    units, secs, seen = doc["units"], [], set()
     for c in doc["chunks"]:
         us = [u for u in c["units"] if u in units and u not in seen]
         seen.update(us)
-        secs.append((f"## {c.get('num') or ''} {c.get('title') or ''}".replace("##  ", "## ").rstrip(), us))
-    secs.append(("", [u for u in units if u not in seen]))
+        secs.append((c, us))
+    rest = [u for u in units if u not in seen]
+    return secs + ([(None, rest)] if rest else [])
+
+
+def _numbered(doc):
+    """Every paragraph's number, in reading order: the same for every question about the paper, and in both calls of
+    one question (a number is copied right far more often than an id like S3.SS2.p4.1)."""
+    nums = {}
+    for _, us in _sections(doc):
+        for u in us:
+            nums.setdefault(u, str(len(nums) + 1))
+    return nums
+
+
+def _full(doc, tag, limit=None):
+    """The paper in full, its paragraphs numbered in order (tag), under its sections' titles; None when it is longer
+    than limit (tokens; FULL_TOKENS when not given, none at all when it is 0: CONTEXTS full)."""
+    units, atoms = doc["units"], doc["atoms"]
+    secs = [((f"## {c.get('num') or ''} {c.get('title') or ''}".replace("##  ", "## ").rstrip() if c else ""), us)
+            for c, us in _sections(doc)]
     texts = {u: plain(units[u]["toks"], atoms) for _, us in secs for u in us}
-    if _rough_tokens("".join(texts.values())) > FULL_TOKENS:
+    limit = FULL_TOKENS if limit is None else limit
+    if limit and _rough_tokens("".join(texts.values())) > limit:
         return None
     return "\n\n".join(((head + "\n") if head else "") + "\n".join(f"[{tag(u)}] {texts[u]}" for u in us) for head, us in secs if us)
 
 
-def prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=True):
-    """What the model is given: the paper in full when it is short enough (full, and FULL_TOKENS), first, so that a
-    service that keeps a prompt's beginning (DeepSeek, OpenAI) reads it once for every question about it. Then where
-    the reader is and whose words they selected, the selection and its paragraph (or its section), the conversation so
-    far, and the paragraphs it may cite. A paper too long for that is given as its title, abstract and a line per
-    section, the selection's paragraph (or its section's points; or, for a question about the whole paper, every
-    paragraph's point), and passages from anywhere in it that share the question's words. Paragraphs go by short
-    numbers ([12]), which the answer cites inline and ask() turns back into paragraph ids: a number is copied right
-    far more often than an id like S3.SS2.p4.1. Returns the prompt and the numbers: {"12": "S3.SS2.p4.1", ...}."""
-    nums = {}
-    tag = lambda uid: nums.setdefault(uid, str(len(nums) + 1))  # noqa: E731
-    paper = _full(doc, tag) if full else None
+def _point(doc, uid):
+    """A paragraph's point, as the map gives it: its takeaway; or, where it has none (a line not generated, a
+    paragraph folded away), its first words."""
+    u, atoms = doc["units"][uid], doc["atoms"]
+    lad = u.get("lad") or {}
+    line = plain(lad["brief"][:lad["tn"]], atoms) if lad.get("brief") and lad.get("tn") else ""
+    if line.strip():
+        return line
+    text = plain(u["toks"], atoms)
+    return text if len(text) <= 160 else text[:160].rsplit(" ", 1)[0] + "…"
+
+
+def _map(doc, tag, budget=None):
+    """The paper's map: each section (§k, its number and title, and its summary where it has one), then each of its
+    paragraphs' points after their numbers. Within budget (tokens, MAP_TOKENS): a long text keeps every section, and
+    fewer paragraphs each, the first ones; a paragraph left out can still be asked for by its section."""
+    budget, atoms = budget or MAP_TOKENS, doc["atoms"]
+    secs = [(k, c, us) for k, (c, us) in enumerate(_sections(doc), 1)]
+    points = {u: _point(doc, u) for _, _, us in secs for u in us}
+
+    def head(k, c):
+        title = f"{c.get('num') or ''} {c.get('title') or ''}".strip() if c else "(not in a section)"
+        take = plain(c["lad"]["take"], atoms) if c and c.get("lad") and c["lad"].get("take") else ""
+        return f"## §{k} {title}" + (f": {take}" if take else "")
+    for per in (10 ** 6, 12, 6, 3, 1, 0):
+        out = "\n".join(head(k, c) + "".join(f"\n[{tag(u)}] {points[u]}" for u in us[:per]) +
+                        (f"\n  (… {len(us) - per} more paragraphs: ask for §{k})" if len(us) > per else "") for k, c, us in secs)
+        if _rough_tokens(out) <= budget:
+            return out
+    return out[:budget * 4]
+
+
+def _fit(doc, uids, budget, query, lang):
+    """Of the paragraphs uids, those that fit in budget (tokens) in the authors' words: all of them when they fit, else
+    the ones that share the most telling words with the query, then the first; in reading order."""
+    units, atoms = doc["units"], doc["atoms"]
+    size = {u: _rough_tokens(plain(units[u]["toks"], atoms)) for u in uids}
+    if sum(size.values()) <= budget:
+        return list(uids)
+    inside = set(uids)
+    ranked = retrieve(doc, query, lang, skip=set(units) - inside, k=len(uids))
+    chosen, used = set(), 0
+    for u in ranked + [u for u in uids if u not in set(ranked)]:
+        if used + size[u] <= budget:
+            chosen.add(u)
+            used += size[u]
+    return [u for u in uids if u in chosen]
+
+
+# How much of a text a question is asked with, as the reader chose in the settings (models.ask_context):
+#   lean  the fewest tokens: always its map and the paragraphs the question needs (a second call when it needs more)
+#   auto  in full when it is short (FULL_TOKENS, or the reader's own number), else as lean
+#   full  in full whenever the model takes it (a text too long for the model: as lean)
+CONTEXTS = ("lean", "auto", "full")
+
+
+def prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=True, context="auto", limit=None, info=None):
+    """What the model is given (see _prompt): the prompt and the numbers, {"12": "S3.SS2.p4.1", ...}. info, a dict:
+    filled with what the prompt was (_prompt's third value)."""
+    text, nums, plan = _prompt(doc, note, question, lang, earlier, ui, tools, full, context, limit)
+    if info is not None:
+        info.update(plan)
+    return text, nums
+
+
+def _prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=True, context="auto", limit=None):
+    """What the model is given. A paper short enough (FULL_TOKENS; full) is given in full, first, so that a service that
+    keeps a prompt's beginning (DeepSeek, OpenAI, Anthropic) reads it once for every question about it. A longer one is
+    given as its map (_map: the sections' summaries and every paragraph's point), first and the same for every
+    question, and then, in the authors' words, what the question is about: the selected paragraph and the ones either
+    side of it (or the selected section's paragraphs), the passages from anywhere in it that share the question's words,
+    and the paragraphs the earlier answers cited; the model may ask for more by number (need), which a second call
+    gives it (ask, open). Then where the reader is and whose words they selected, the selection, the conversation so
+    far. Paragraphs go by short numbers ([12]), which the answer cites inline and ask() turns back into paragraph ids.
+    Returns the prompt, the numbers, and what the prompt was: {"map": True when it is the map's, "given": the paragraphs
+    it gives in the authors' words, "secs": the sections by their § numbers}."""
+    order = _numbered(doc)
+    tag = lambda uid: order[uid]  # noqa: E731
+    full = full and context != "lean"
+    paper = _full(doc, tag, 0 if context == "full" else limit) if full else None
+    if paper is None:
+        return _map_prompt(doc, note, question, lang, earlier, ui, tools, order)
     a = note["anchor"]
     units, atoms, chunks = doc["units"], doc["atoms"], doc["chunks"]
-    order = list(units)
     unit = units.get(a.get("unit"))
     whole = a.get("on") == "paper"
-    sec_id = (unit or {}).get("chunk") or a.get("section")
-    chunk = None if whole else next((c for c in chunks if c["id"] == sec_id), None)
+    chunk = _chunk_of(doc, a)
     sec_name = f"{(chunk or {}).get('num') or ''} {(chunk or {}).get('title') or ''}".strip()
-    line = lambda uid: plain(units[uid]["lad"]["brief"][:units[uid]["lad"]["tn"]], atoms)
-    abstract = " ".join(plain(units[uid]["toks"], atoms) for c in chunks if c["id"] == "abstract" for uid in c["units"])
+    line = lambda uid: plain(units[uid]["lad"]["brief"][:units[uid]["lad"]["tn"]], atoms)  # noqa: E731
     outline = "\n".join(f"- {c.get('num') or ''} {c['title']}: {plain(c['lad']['take'], atoms)}".strip() + ("   <- the reader is here" if c is chunk else "")
                         for c in chunks if c.get("lad"))
-    level = a.get("level", 4)
-    name, whose = LEVELS.get(level, LEVELS[4])
-    # what they selected: on a written line (Key, Takeaway), its words as the model wrote them; else the passage
-    quote = (a.get("shown") or {}).get("exact") or (a.get("quote") or {}).get("exact", "")
+    name, whose = LEVELS.get(a.get("level", 4), LEVELS[4])
+    quote = _quote(a)
     if whole:
-        near = []
         where = (f"They are reading at the {name} level of a zoomable reader and asked about the paper as a whole. Answer "
-                 + ("from the authors' text, given in full above." if paper else
-                    "from the authors' text: every paragraph's point is listed below, section by section, and passages follow."))
-        body = "" if paper else "The paper, section by section (each paragraph's point, with its number):\n" + _map(chunks, units, line, atoms, tag)
-        own = []
+                 "from the authors' text, given in full above.")
+        body = ""
     elif unit:
-        at = order.index(a["unit"])
-        near = order[max(0, at - 8): at + 9]
-        where = (f"They are reading at the {name} level of a zoomable reader, which shows {whose}, and selected text in a "
-                 f"paragraph of section {sec_name}.")
-        if a.get("eq"):   # an equation set apart (reader.js eqEls): the selection is the formula, beside its paragraph
-            where = (f"They are reading at the {name} level of a zoomable reader, which shows {whose}, and selected an "
-                     f"equation set apart from the text in section {sec_name}, next to the paragraph below. The "
-                     "selected text is that equation, in LaTeX.")
-        elif level <= 2:
-            where += (" The selection is the model's wording, not the authors': answer from the authors' text below, "
-                      "and say so if that text does not bear the summary out.")
+        where = _where_unit(a, name, whose, sec_name)
         body = f"The paragraph, in the authors' words:\n{plain(unit['toks'], atoms)}"
         if (unit.get("tr") or {}).get(lang):
             body += f"\n\n(The same paragraph in {langs.name(lang)}, as the reader sees it:)\n{_text(unit, atoms, lang)}"
-        own = [a["unit"]]
     else:
         sec_units = (chunk or {}).get("units", [])
-        near = list(sec_units)
         what = "the title of" if a.get("on") == "title" else "the one-line summary (written by a model) of"
         where = (f"They are reading at the {name} level of a zoomable reader and selected text in {what} section {sec_name}. "
-                 + ("Answer from the authors' text, given in full above: the section's paragraphs are summed up below." if paper else
-                    "Answer from the authors' text: the section's paragraphs are summed up below, and passages from it follow."))
+                 "Answer from the authors' text, given in full above: the section's paragraphs are summed up below.")
         take = plain(chunk["lad"]["take"], atoms) if chunk and chunk.get("lad") else ""
         body = (f"The section's summary: {take}\n\nThe section, paragraph by paragraph (each paragraph's point):\n"
-                + "\n".join(f"[{tag(uid)}] {line(uid)}" for uid in sec_units[:40]))
-        own = []
-    found = [] if paper else retrieve(doc, f"{question} {quote}", lang, skip=set(own), k=8 if whole else 5)
-    passages = "\n\n".join(f"[{tag(uid)}] {plain(units[uid]['toks'], atoms)[:900]}" for uid in found)
-    talk = ("Earlier in this conversation:\n" + "".join(f"Q: {t['q']}\nA: {t['a']}\n\n" for t in earlier)) if earlier else ""
-    cite = list(dict.fromkeys([*own, *found, *near]))
-    citable = ("Any paragraph number in the paper above." if paper else "Any paragraph number in the paper above or in the passages." if whole
-               else "\n".join(f"[{tag(uid)}] {line(uid)}" for uid in cite))
+                + "\n".join(f"[{tag(uid)}] {line(uid)}" for uid in sec_units[:40] if uid in units))
+    talk = _talk(earlier)
     selected = f'The selected text:\n"{quote}"\n\n' if quote else ""
-    head = (f"Paper: {doc['meta']['title']}\n\n{FULL_HEAD}\n\n{paper}\n\n" if paper else "")
-    about = "" if paper else f"""Paper: {doc['meta']['title']}
-Abstract: {abstract}
+    text = f"""Paper: {doc['meta']['title']}
 
-"""
-    elsewhere = "" if paper else f"""Passages from elsewhere in the paper that share words with the question:
-{passages or "(none)"}
+{FULL_HEAD}
 
-"""
-    text = f"""{head}A reader of this paper {"asked about it" if whole else "selected some text and asked about it"}.
+{paper}
 
-{about}The paper, one line per section:
+A reader of this paper {"asked about it" if whole else "selected some text and asked about it"}.
+
+The paper, one line per section:
 {outline}
 
 {where}
 
 {selected}{body}
 
-{elsewhere}{talk}The question:
+{talk}The question:
 {question}
 
-Answer in the language the question is written in (when that is unclear, in {langs.name(ui or lang)}). Conclusion first, then
+{_rules(whole, ui, lang, tools)}
+
+Paragraphs you may cite:
+Any paragraph number in the paper above.
+"""
+    return kinds.adapt(text, doc["meta"]), {v: k for k, v in order.items()}, {"map": False, "given": set(units), "secs": []}
+
+
+def _chunk_of(doc, a):
+    if a.get("on") == "paper":
+        return None
+    sec_id = (doc["units"].get(a.get("unit")) or {}).get("chunk") or a.get("section")
+    return next((c for c in doc["chunks"] if c["id"] == sec_id), None)
+
+
+def _quote(a):
+    """What they selected: on a written line (Key, Takeaway), its words as the model wrote them; else the passage."""
+    return (a.get("shown") or {}).get("exact") or (a.get("quote") or {}).get("exact", "")
+
+
+def _where_unit(a, name, whose, sec_name):
+    where = (f"They are reading at the {name} level of a zoomable reader, which shows {whose}, and selected text in a "
+             f"paragraph of section {sec_name}.")
+    if a.get("eq"):   # an equation set apart (reader.js eqEls): the selection is the formula, beside its paragraph
+        where = (f"They are reading at the {name} level of a zoomable reader, which shows {whose}, and selected an "
+                 f"equation set apart from the text in section {sec_name}, next to the paragraph below. The "
+                 "selected text is that equation, in LaTeX.")
+    elif a.get("level", 4) <= 2:
+        where += (" The selection is the model's wording, not the authors': answer from the authors' text below, "
+                  "and say so if that text does not bear the summary out.")
+    return where
+
+
+def _talk(earlier):
+    return ("Earlier in this conversation:\n" + "".join(f"Q: {t['q']}\nA: {t['a']}\n\n" for t in earlier)) if earlier else ""
+
+
+def _rules(whole, ui, lang, tools):
+    return f"""Answer in the language the question is written in (when that is unclear, in {langs.name(ui or lang)}). Conclusion first, then
 the grounds. Be precise about what the paper says, and say so when it does not say it. At most {200 if whole else 120} words;
 Markdown is fine, math as $...$.{TOOLS if tools else ""}
 
@@ -309,25 +417,145 @@ a number, and only numbers listed here are used. A sentence that is your own inf
 
 Also give: the answer in one sentence of at most 20 words, with no numbers (takeaway); and two short questions a reader of
 this paper might ask next (next): answerable from the paper, different from what has been asked, at most 15 words each, in the
-language of the question.
+language of the question."""
+
+
+NEED_RULE = f"""
+What you have of the paper: its map, every paragraph's point, and the authors' own words of the paragraphs given above.
+Answer from the authors' words. When they are not enough, because the answer rests on paragraphs you see only as their
+points in the map, list those paragraphs' numbers in need, like "12", or a whole section as "§4", at most {OPEN_MOST}, and
+answer as well as you can meanwhile: you will be given their words and asked again. When what is above is enough, need is
+an empty list."""
+
+
+def _map_prompt(doc, note, question, lang, earlier, ui, tools, order):
+    """A paper longer than FULL_TOKENS (or than the model takes): _prompt."""
+    tag = lambda uid: order[uid]  # noqa: E731
+    a = note["anchor"]
+    units, atoms, chunks = doc["units"], doc["atoms"], doc["chunks"]
+    unit = units.get(a.get("unit"))
+    whole = a.get("on") == "paper"
+    chunk = _chunk_of(doc, a)
+    secs = [c["id"] if c else None for c, _ in _sections(doc)]
+    k = secs.index(chunk["id"]) + 1 if chunk and chunk["id"] in secs else None
+    sec_name = (f"{(chunk or {}).get('num') or ''} {(chunk or {}).get('title') or ''}".strip() + (f" (§{k} in the map)" if k else "")).strip()
+    name, whose = LEVELS.get(a.get("level", 4), LEVELS[4])
+    quote = _quote(a)
+    words = lambda uid: f"[{tag(uid)}] {plain(units[uid]['toks'], atoms)}"  # noqa: E731
+    abstract = " ".join(plain(units[uid]["toks"], atoms) for c in chunks if c["id"] == "abstract" for uid in c["units"] if uid in units)
+    if whole:
+        where = (f"They are reading at the {name} level of a zoomable reader and asked about the paper as a whole. Answer "
+                 "from the authors' text: the map above gives every paragraph's point; passages in the authors' words follow.")
+        body, own = "", []
+    elif unit:
+        where = _where_unit(a, name, whose, sec_name)
+        body = f"The paragraph, in the authors' words:\n{words(a['unit'])}"
+        if (unit.get("tr") or {}).get(lang):
+            body += f"\n\n(The same paragraph in {langs.name(lang)}, as the reader sees it:)\n{_text(unit, atoms, lang)}"
+        flat = list(order)
+        at = flat.index(a["unit"]) if a["unit"] in order else 0
+        around = [u for u in flat[max(0, at - NEAR): at + NEAR + 1] if u != a["unit"]]
+        if around:
+            body += "\n\nThe paragraphs around it, in the authors' words:\n" + "\n".join(words(u) for u in around)
+        own = [a["unit"], *around]
+    else:
+        what = "the title of" if a.get("on") == "title" else "the one-line summary (written by a model) of"
+        where = (f"They are reading at the {name} level of a zoomable reader and selected text in {what} section {sec_name}. "
+                 "Answer from the authors' text: the section's paragraphs follow in their words"
+                 + (", those the question needs most where the section is long." if chunk else "."))
+        sec_units = [u for u in (chunk or {}).get("units", []) if u in units]
+        own = _fit(doc, sec_units, SECTION_TOKENS, f"{question} {quote}", lang)
+        body = "The section's paragraphs, in the authors' words:\n" + "\n".join(words(u) for u in own) if own else ""
+    found = retrieve(doc, f"{question} {quote}", lang, skip=set(own), k=8 if whole else 5)
+    passages = "\n\n".join(f"[{tag(uid)}] {plain(units[uid]['toks'], atoms)[:900]}" for uid in found)
+    cited = [c for t in list(earlier)[-1:] for c in t.get("cites") or [] if c in units and c not in own and c not in found][:4]
+    before = ("Paragraphs the earlier answers cited, in the authors' words:\n" + "\n".join(words(u) for u in cited) + "\n\n") if cited else ""
+    selected = f'The selected text:\n"{quote}"\n\n' if quote else ""
+    text = f"""Paper: {doc['meta']['title']}
+Abstract: {abstract}
+
+{MAP_HEAD}
+
+{_map(doc, tag)}
+
+A reader of this paper {"asked about it" if whole else "selected some text and asked about it"}.
+
+{where}
+
+{selected}{body}
+
+Passages from elsewhere in the paper that share words with the question:
+{passages or "(none)"}
+
+{before}{_talk(earlier)}The question:
+{question}
+
+{_rules(whole, ui, lang, tools)}
+{NEED_RULE}
 
 Paragraphs you may cite:
-{citable}
+Any paragraph number in the paper's map above.
 """
-    return kinds.adapt(text, doc["meta"]), {v: k for k, v in nums.items()}
+    given = set(own) | set(found) | set(cited)
+    return kinds.adapt(text, doc["meta"]), {v: k for k, v in order.items()}, {"map": True, "given": given, "secs": secs}
 
 
-MAP_CHARS = 60000   # the whole paper's map, at most (a long paper keeps every section, fewer paragraphs each)
+def wanted(out, nums, doc, given, secs):
+    """What a first answer from the map needs in the authors' words: the paragraphs and sections it asked for (need),
+    and the paragraphs it cites that it had only as their points. ([], []) when it had what it needed."""
+    units, paras, sections = doc["units"], [], []
+    for x in out.get("need") or []:
+        x = str(x).strip().strip("[]").strip()
+        if x.startswith("§") and x[1:].strip().isdigit():
+            k = int(x[1:].strip())
+            if 1 <= k <= len(secs) and k not in sections:
+                sections.append(k)
+        elif (uid := nums.get(x.lstrip("#")) or (x if x in units else None)) and uid not in paras:
+            paras.append(uid)
+    for m in CITE.finditer(out.get("answer") or ""):
+        for x in re.split(r"[,;，；]\s*", m.group(1)):
+            uid = nums.get(x.strip().lstrip("#"))
+            if uid and uid not in paras:
+                paras.append(uid)
+    paras = [u for u in paras if u not in given][:OPEN_MOST]
+    return paras, sections[:OPEN_MOST]
 
 
-def _map(chunks, units, line, atoms, tag):
-    secs = [(c, [u for u in c["units"] if u in units]) for c in chunks if c.get("lad")]
-    for per in (10 ** 6, 12, 6, 3, 0):
-        out = "\n".join(f"## {c.get('num') or ''} {c['title']}: {plain(c['lad']['take'], atoms)}".replace("##  ", "## ") +
-                        "".join(f"\n[{tag(uid)}] {line(uid)}" for uid in us[:per]) for c, us in secs)
-        if len(out) <= MAP_CHARS:
-            return out
-    return out[:MAP_CHARS]
+def open_more(doc, paras, sections, nums, given, query, lang):
+    """The paragraphs a second call is given in the authors' words, under their sections, in reading order: those asked
+    for (and cited unread), the sections asked for (the paragraphs the question needs most, where one is long), then
+    the paragraphs either side of those asked for, while they fit in OPEN_TOKENS. None when there is nothing new."""
+    units, atoms = doc["units"], doc["atoms"]
+    tag = {v: k for k, v in nums.items()}
+    secs = _sections(doc)
+    size = lambda u: _rough_tokens(plain(units[u]["toks"], atoms))  # noqa: E731
+    chosen, left = [], OPEN_TOKENS
+    for u in paras:
+        if u not in given and u not in chosen and size(u) <= left:
+            chosen.append(u)
+            left -= size(u)
+    for k in sections:
+        rest = [u for u in secs[k - 1][1] if u not in given and u not in chosen]
+        got = _fit(doc, rest, left, query, lang)
+        chosen += got
+        left -= sum(size(u) for u in got)
+    flat = [u for _, us in secs for u in us]
+    for u in list(paras):
+        i = flat.index(u) if u in flat else -1
+        for v in (flat[i - 1] if i > 0 else None, flat[i + 1] if 0 <= i < len(flat) - 1 else None):
+            if v and v not in given and v not in chosen and size(v) <= left:
+                chosen.append(v)
+                left -= size(v)
+    if not chosen:
+        return None
+    keep, out = set(chosen), []
+    for k, (c, us) in enumerate(secs, 1):
+        here = [u for u in us if u in keep]
+        if here:
+            title = f"{c.get('num') or ''} {c.get('title') or ''}".strip() if c else ""
+            out.append(f"## §{k} {title}".rstrip() + "\n" + "\n".join(f"[{tag[u]}] {plain(units[u]['toks'], atoms)}" for u in here))
+    return ("\n\nThe paragraphs asked for, in the authors' words:\n\n" + "\n\n".join(out) +
+            "\n\nNow answer the question from these and the paragraphs above, as asked before; need is not asked for again.\n")
 
 
 def _ids_out(answer, cites, doc):
@@ -371,8 +599,9 @@ def _cited(answer, nums, units):
     return answer, cites
 
 
-def ask(pid, nid, question, spec, timeout=300, ui=None, req=None):
+def ask(pid, nid, question, spec, timeout=300, ui=None, req=None, context="auto", limit=None):
     """Answer a question in note nid's conversation with the model, add the turn to the note, and return the note.
+    context, limit: how much of the text it is asked with (CONTEXTS; limit, auto's FULL_TOKENS of the reader's own).
     Stopped meanwhile (stop, by req): Stopped, and the note as it is."""
     doc = store.assemble(pid)
     with _LOCK:
@@ -384,16 +613,28 @@ def ask(pid, nid, question, spec, timeout=300, ui=None, req=None):
     tools = isinstance(spec, dict) and bool(spec.get("tools"))   # (looked up on the web by the agent: the time that takes)
     timeout = max(timeout, 900) if tools else timeout
     ui = ui if ui in langs.LANGS else None
-    text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools)
-    call = lambda text: llm.call(text, ASK_SCHEMA, spec, store.pdir(pid) / "llm-cache", timeout=timeout, system=kinds.adapt(SYSTEM_ASK, doc["meta"]))  # noqa: E731
+    context = context if context in CONTEXTS else "auto"
+    plan = {"map": False}   # (what the prompt was: prompt fills it)
+    text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools, context=context, limit=limit, info=plan)
+    call = lambda text, schema: llm.call(text, schema, spec, store.pdir(pid) / "llm-cache", timeout=timeout, system=kinds.adapt(SYSTEM_ASK, doc["meta"]))  # noqa: E731
     try:
-        rec, _ = call(text)
+        rec, _ = call(text, ASK_MAP_SCHEMA if plan.get("map") else ASK_SCHEMA)
     except RuntimeError as e:   # the paper in full, more than this model takes: asked again as a long paper is
-        if kinds.adapt(FULL_HEAD, doc["meta"]) not in text or not TOO_LONG.search(str(e)):
+        if plan.get("map") or not TOO_LONG.search(str(e)):
             raise
-        text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools, full=False)
-        rec, _ = call(text)
+        text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools, full=False, info=plan)
+        rec, _ = call(text, ASK_MAP_SCHEMA)
     out = rec["out"]
+    if plan.get("map"):   # answered from the map: once more with the paragraphs it asked for, or cited unread, in their words
+        paras, secs = wanted(out, nums, doc, plan["given"], plan["secs"])
+        more = (paras or secs) and open_more(doc, paras, secs, nums, plan["given"], f"{question} {_quote(note['anchor'])}", lang)
+        if more:
+            with _STOP_LOCK:   # (stopped meanwhile: no second call)
+                if req and req in _STOPPED:
+                    _STOPPED.discard(req)
+                    raise Stopped(req)
+            rec, _ = call(text + kinds.adapt(more, doc["meta"]), ASK_SCHEMA)
+            out = rec["out"]
     answer, cites = _cited(out["answer"], nums, doc["units"])
     held = []   # the citations kept aside while an id written out in full (not as a citation) becomes its section
     bare = CITE.sub(lambda m: held.append(m.group(0)) or f"\ue000{len(held) - 1}\ue001", answer)

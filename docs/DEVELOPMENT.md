@@ -386,6 +386,12 @@ nothing else: Zotero's address and data folder (`"zotero": {"base", "data_dir"}`
 `TEXTFOLD_NO_MODELS=1` makes a server find no model at all (no agent, no bridge, no provider): for test servers and CI,
 so that nothing calls a model by accident. Without a model a document is still fetched and parsed, and reads as written.
 
+`TEXTFOLD_PROFILE=<file>` makes every model call write a line to that file: its task (told by its schema), model,
+reasoning level, cache hit, seconds, prompt and reply sizes, cost and error (`llm._profile`). `python3 -m evals profile
+summary <file>` sums it up by task. What each AI feature sends, measured, and the Ask bench that compares prompts and
+contexts against gold answers (QASPER, and a built-in set) are in [ai-profile.md](ai-profile.md) and
+[evals/README.md](../evals/README.md).
+
 ## No other server
 
 A page asks no other server for anything: no font service, no CDN. The fonts (Inter, Source Serif 4, as woff2 subsets),
@@ -452,6 +458,7 @@ tests/          python3 -m unittest discover tests: the arXiv page's safety pass
 desktop/       the app (its README): Electron around the same server, with its own Python; desktop/scripts/smoke.py
                 checks that Python before it ships (.github/workflows/desktop.yml)
 tools/zoombench.py  zoom smoothness as the screen sees it (GPU, 2x, Chrome's frame trace), on out/compare/<id>/ pages
+evals/          python3 -m evals: model calls profiled or planned (profile), the Ask bench (ask), QASPER as an eval set (qasper)
 tools/readme_assets.py  the README's pictures, made from a real paper in the reader
 ```
 

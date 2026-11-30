@@ -1,0 +1,331 @@
+{
+ "name": "TextFold Ask, built in",
+ "about": "Two short texts written for this bench (an English paper, a Chinese report; fictional, free to use) and questions a reader asks of them: about a passage, a section or the whole text, with the answer far from the selection, numbers to keep, questions the text leaves open, and questions in another language than the text's.",
+ "docs": [
+  {
+   "id": "bcs",
+   "name": "bcs.md",
+   "markdown": "# Budgeted Context Selection for Question Answering over Long Reports\n\n## Abstract\n\nLanguage models answer questions about long reports better when they are given the right few passages than when they are given everything. We present BCS, a selector that picks passages for a question under a fixed token budget. On the LongReports benchmark, BCS raises exact-match accuracy from 41.2% to 48.7% while sending 6.4 times fewer tokens than giving the whole report.\n\n## 1 Introduction\n\nReports of government agencies and companies often run past one hundred pages. A reader who asks a question about such a report needs an answer that rests on the few passages that bear on it.\n\nGiving a model the whole report is the simplest strategy, but its cost grows with the report's length, and accuracy falls when the answer sits in the middle of a long context.\n\nWe ask whether a small selector, trained without touching the answering model, can choose the passages that matter.\n\n## 2 Method\n\n### 2.1 Scoring passages\n\nBCS splits a report into passages of at most 200 tokens at paragraph boundaries. A cross-encoder of 110 million parameters scores each passage against the question.\n\n### 2.2 Filling the budget\n\nPassages are taken in order of score until the budget of 2,048 tokens is spent; each passage taken also brings its section heading, so that the model knows where it stands. The answering model itself is never fine-tuned: only the cross-encoder is trained.\n\n### 2.3 Training\n\nThe cross-encoder is trained on 30,000 question-passage pairs labelled by annotators, with hard negatives taken from the same report.\n\n## 3 Experiments\n\nLongReports contains 1,200 questions over 300 reports, with a median length of 58,000 tokens. Every system answers with the same model, and answers are scored by exact match.\n\nWe compare BCS with three baselines: the whole report truncated to the model's window, BM25 retrieval of the top 16 passages, and the first 2,048 tokens of the report.\n\n## 4 Results\n\nBCS reaches 48.7% exact match, against 41.2% for the whole report and 44.0% for BM25.\n\nHalving the budget to 1,024 tokens costs BCS 3.1 points, while doubling it to 4,096 tokens adds only 0.4 points.\n\nQuestions whose answer needs two passages far apart in the report remain hard: BCS answers 31% of them correctly, against 52% of the questions answered by a single passage.\n\n## 5 Limitations\n\nAll reports in LongReports are in English, so we do not know how BCS fares on other languages.\n\nReports longer than 200,000 tokens were left out of the benchmark, because the whole-report baseline could not be run on them.\n"
+  },
+  {
+   "id": "bike",
+   "name": "bike.md",
+   "markdown": "# 基于需求预测的共享单车潮汐调度\n\n## 摘要\n\n早晚高峰时，共享单车在居住区和办公区之间单向流动，造成一端无车可借、另一端车辆堆积。本文提出一种以小时为单位预测各站点需求的调度方法，在某市三个城区的试点中，将高峰时段“无车可借”的比例从18%降到7%。\n\n## 一、问题\n\n早高峰（7:00至9:00）期间，地铁站周边的车辆在一小时内就可能被借空，而写字楼附近的停放点则超出容量。\n\n传统调度依靠调度员的经验，在每天固定的时间用货车搬运车辆，无法应对天气和节假日带来的需求变化。\n\n## 二、方法\n\n我们用过去八周的骑行记录训练一个梯度提升模型，按站点、星期和天气预测下一小时的借车量和还车量。\n\n调度计划每30分钟更新一次：预测缺口最大的站点优先补车，每辆货车每趟最多运载40辆单车。\n\n## 三、试点结果\n\n试点覆盖三个城区的412个站点，为期六周。高峰时段“无车可借”的比例从18%降至7%，而货车的总行驶里程增加了12%。\n\n雨天的预测误差明显更大，平均绝对误差比晴天高出约一倍。\n\n## 四、讨论\n\n里程的增加主要来自夜间的预调度：系统会在凌晨把车辆提前运往次日早高峰缺口最大的地铁站。\n\n本方法尚未考虑电动助力车，其充电需求会改变调度的约束。\n"
+  }
+ ],
+ "items": [
+  {
+   "id": "bcs-far-limit",
+   "doc": "bcs",
+   "mode": "passage",
+   "question": "Was this tried on reports longer than 200,000 tokens?",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "No: reports longer than 200,000 tokens were left out of the benchmark, because the whole-report baseline could not be run on them."
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "Reports longer than 200,000 tokens were left out of the benchmark"
+    ]
+   },
+   "tags": [
+    "far",
+    "yes_no"
+   ],
+   "selection": "Passages are taken in order of score until the budget of 2,048 tokens is spent"
+  },
+  {
+   "id": "bcs-main-gain",
+   "doc": "bcs",
+   "mode": "paper",
+   "question": "How much does BCS improve over giving the model the whole report?",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "48.7% exact match against 41.2% for the whole report (7.5 points), while sending 6.4 times fewer tokens."
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "BCS reaches 48.7% exact match, against 41.2% for the whole report"
+    ]
+   },
+   "tags": [
+    "numeric"
+   ]
+  },
+  {
+   "id": "bcs-gpu",
+   "doc": "bcs",
+   "mode": "paper",
+   "question": "Which GPU was the cross-encoder trained on?",
+   "level": 4,
+   "gold": {
+    "answers": [],
+    "unanswerable": true,
+    "evidence": []
+   },
+   "tags": [
+    "unanswerable"
+   ]
+  },
+  {
+   "id": "bcs-finetune",
+   "doc": "bcs",
+   "mode": "paper",
+   "question": "Does BCS require fine-tuning the answering model?",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "No. The answering model is never fine-tuned; only the cross-encoder is trained."
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "The answering model itself is never fine-tuned"
+    ]
+   },
+   "tags": [
+    "yes_no"
+   ]
+  },
+  {
+   "id": "bcs-why-budget",
+   "doc": "bcs",
+   "mode": "passage",
+   "question": "So why is the budget 2,048 tokens?",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "The paper does not state a reason outright, but its results show diminishing returns: halving the budget to 1,024 costs 3.1 points while doubling it to 4,096 adds only 0.4."
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "Halving the budget to 1,024 tokens costs BCS 3.1 points",
+     "until the budget of 2,048 tokens is spent"
+    ]
+   },
+   "tags": [
+    "inference",
+    "numeric"
+   ],
+   "selection": "Halving the budget to 1,024 tokens costs BCS 3.1 points"
+  },
+  {
+   "id": "bcs-bm25",
+   "doc": "bcs",
+   "mode": "passage",
+   "question": "How well did this baseline do?",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "44.0% exact match (BCS 48.7%, the whole report 41.2%)."
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "against 41.2% for the whole report and 44.0% for BM25"
+    ]
+   },
+   "tags": [
+    "far",
+    "numeric"
+   ],
+   "selection": "BM25 retrieval of the top 16 passages"
+  },
+  {
+   "id": "bcs-chinese",
+   "doc": "bcs",
+   "mode": "section",
+   "question": "Would it work on Chinese reports?",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "Unknown: every report in LongReports is in English, so the authors do not know how BCS fares on other languages."
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "All reports in LongReports are in English"
+    ]
+   },
+   "tags": [
+    "section"
+   ],
+   "section": "Limitations"
+  },
+  {
+   "id": "bcs-hard",
+   "doc": "bcs",
+   "mode": "paper",
+   "question": "What kinds of questions remain hard for BCS?",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "Questions whose answer needs two passages far apart in the report: BCS answers 31% of them correctly, against 52% of single-passage questions."
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "Questions whose answer needs two passages far apart in the report remain hard"
+    ]
+   },
+   "tags": [
+    "numeric"
+   ]
+  },
+  {
+   "id": "bcs-zh-size",
+   "doc": "bcs",
+   "mode": "paper",
+   "question": "BCS 用来给段落打分的模型有多大？",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "一个 1.1 亿（110 million）参数的交叉编码器。"
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "A cross-encoder of 110 million parameters"
+    ]
+   },
+   "tags": [
+    "crosslingual",
+    "zh-question",
+    "numeric"
+   ]
+  },
+  {
+   "id": "bike-cost",
+   "doc": "bike",
+   "mode": "passage",
+   "question": "这样调度会不会增加成本？",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "很可能会：原文没有给出费用数字，但货车的总行驶里程增加了12%，主要来自夜间的预调度。",
+     "Likely yes: the text gives no money costs, but truck mileage rose 12%, mostly from the night-time pre-dispatch."
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "货车的总行驶里程增加了12%",
+     "里程的增加主要来自夜间的预调度"
+    ]
+   },
+   "tags": [
+    "far",
+    "zh"
+   ],
+   "selection": "调度计划每30分钟更新一次"
+  },
+  {
+   "id": "bike-result",
+   "doc": "bike",
+   "mode": "paper",
+   "question": "试点的效果如何？",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "高峰时段“无车可借”的比例从18%降至7%（三个城区412个站点，六周），代价是货车总里程增加12%。"
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "高峰时段“无车可借”的比例从18%降至7%"
+    ]
+   },
+   "tags": [
+    "zh",
+    "numeric"
+   ]
+  },
+  {
+   "id": "bike-brand",
+   "doc": "bike",
+   "mode": "paper",
+   "question": "调度用的货车是什么品牌的？",
+   "level": 4,
+   "gold": {
+    "answers": [],
+    "unanswerable": true,
+    "evidence": []
+   },
+   "tags": [
+    "zh",
+    "unanswerable"
+   ]
+  },
+  {
+   "id": "bike-ebike",
+   "doc": "bike",
+   "mode": "paper",
+   "question": "这个方法能直接用于电动助力车吗？",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "不能直接用：本方法尚未考虑电动助力车，其充电需求会改变调度的约束。"
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "本方法尚未考虑电动助力车"
+    ]
+   },
+   "tags": [
+    "zh",
+    "yes_no"
+   ]
+  },
+  {
+   "id": "bike-rain-why",
+   "doc": "bike",
+   "mode": "passage",
+   "question": "为什么雨天更难预测？",
+   "level": 4,
+   "gold": {
+    "answers": [],
+    "unanswerable": true,
+    "evidence": []
+   },
+   "tags": [
+    "zh",
+    "unanswerable",
+    "trap"
+   ],
+   "selection": "雨天的预测误差明显更大"
+  },
+  {
+   "id": "bike-en-update",
+   "doc": "bike",
+   "mode": "paper",
+   "question": "How often is the dispatch plan updated?",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "Every 30 minutes."
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "调度计划每30分钟更新一次"
+    ]
+   },
+   "tags": [
+    "crosslingual",
+    "numeric"
+   ]
+  },
+  {
+   "id": "bike-features",
+   "doc": "bike",
+   "mode": "paper",
+   "question": "预测模型用了哪些信息？",
+   "level": 4,
+   "gold": {
+    "answers": [
+     "过去八周的骑行记录，按站点、星期和天气预测下一小时的借车量和还车量（梯度提升模型）。"
+    ],
+    "unanswerable": false,
+    "evidence": [
+     "按站点、星期和天气预测下一小时的借车量和还车量"
+    ]
+   },
+   "tags": [
+    "zh"
+   ]
+  }
+ ]
+}

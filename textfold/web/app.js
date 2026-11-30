@@ -1968,6 +1968,10 @@
       return `<div class="st-models">` +
         `<label for="st-gen">${esc(t.st_gen)}</label><select name="model" id="st-gen" class="st-model wide">${opts(data.selected)}</select>${testBtn('gen')}` +
         `<label for="st-ask">${esc(t.st_ask)}</label><select id="st-ask" class="st-askmodel${effort ? '' : ' wide'}"><option value="">${esc(t.st_same)}</option>${opts(data.askModel)}</select>${effort}${testBtn('ask')}` +
+        // how much of the text a question is asked with: the fewest tokens (its map, and the paragraphs it needs), in full
+        // when it is short, or in full always (notes.CONTEXTS)
+        `<label for="st-askctx">${esc(t.st_ctx)}</label><select id="st-askctx" class="st-askctx span3">${['lean', 'auto', 'full'].map((c) =>
+          `<option value="${c}"${c === (data.askContext || 'auto') ? ' selected' : ''}>${esc(t[`ctx_${c}`])}</option>`).join('')}</select>` +
         `</div>${failed}`;
     }
 
@@ -2227,7 +2231,8 @@
       q('.st-ui').onchange = (e) => { setReaderLang(e.target.value); render(); };
       const sel = q('.st-model');
       if (sel) sel.onchange = async () => { delete tests.gen; if (!data.askModel) delete tests.ask; update(await api('/api/models/select', { model: sel.value })); };
-      const askSel = q('.st-askmodel'), effSel = q('.st-effort');
+      const askSel = q('.st-askmodel'), effSel = q('.st-effort'), ctxSel = q('.st-askctx');
+      if (ctxSel) ctxSel.onchange = async () => update(await api('/api/models/select', { task: 'ask', context: ctxSel.value }));
       if (askSel) askSel.onchange = async () => { delete tests.ask; update(await api('/api/models/select', { task: 'ask', model: askSel.value || null, effort: null })); };
       if (effSel) effSel.onchange = async () => { delete tests.ask; update(await api('/api/models/select', { task: 'ask', model: data.askModel || null, effort: effSel.value || null })); };
       dlg.querySelectorAll('.st-testbtn').forEach((tb) => {

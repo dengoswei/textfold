@@ -34,12 +34,14 @@
     out: svg('<path d="M8 4h8v8"/><path d="M16 4l-9 9"/><path d="M13 16H4V7"/>'), trash: svg('<path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10"/>'),
     sum: svg('<path d="M5 3.5h10v13H5z"/><path d="M7.5 7h5M7.5 10h5M7.5 13h3"/>'),
     list: svg('<path d="M4 5h12M4 10h12M4 15h12"/>'), cal: svg('<rect x="3.5" y="4.5" width="13" height="12" rx="2"/><path d="M3.5 8.5h13M7 3v3M13 3v3"/>'),
+    review: svg('<rect x="4" y="5.5" width="10.5" height="11" rx="1.6"/><path d="M6.5 3.5h8a2 2 0 0 1 2 2v9"/><path d="m7 11 1.8 1.8L12 9.5"/>'),
     minus: svg('<path d="M5 10h10"/>'), plus: svg('<path d="M5 10h10M10 5v10"/>'), down: svg('<path d="M10 3v10m-4-4 4 4 4-4M4 16h12"/>'),
   };
   const tipped = (tip) => `data-tip="${esc(tip)}" aria-label="${esc(tip)}"`;
   const VIEW = 'textfold.notes.view';
   const pref = (() => { try { return JSON.parse(store.get(VIEW) || 'null') || {}; } catch { return {}; } })();
-  let view = pref.view === 'cal' ? 'cal' : 'list', zoom = pref.zoom === 'year' ? 'year' : 'month';
+  // (#review: the cards due, Review, review.js; opened from Study in the reader)
+  let view = location.hash === '#review' ? 'review' : pref.view === 'cal' ? 'cal' : 'list', zoom = pref.zoom === 'year' ? 'year' : 'month';
   const keep = () => store.set(VIEW, JSON.stringify({ view, zoom }));
 
   let data = { papers: {}, notes: [], summaries: {}, used: {} }, kind = 'all', query = '', loaded = 0;
@@ -376,6 +378,16 @@
 
   function render() {
     $('nb-views').querySelectorAll('button').forEach((b) => b.setAttribute('aria-checked', b.dataset.k === view));
+    const rv = view === 'review';   // Review: the cards due (review.js), in place of the notes
+    $('nb-review').hidden = !rv;
+    for (const id of ['nb-ask', 'nb-listhead', 'nb-list']) $(id).hidden = rv;
+    $('nb-q').hidden = rv; $('nb-kinds').hidden = rv;
+    if (rv) {
+      $('nb-main').classList.remove('nb-split');
+      $('nb-cal').hidden = true;
+      if (window.TFReview) window.TFReview.render($('nb-review'), { T, esc });
+      return;
+    }
     $('nb-main').classList.toggle('nb-split', view === 'cal');
     $('nb-cal').hidden = view !== 'cal';
     if (view === 'cal') {
@@ -585,12 +597,15 @@
       $('nb-kinds').querySelectorAll('button').forEach((x) => x.setAttribute('aria-checked', x === b));
       render();
     };
-    $('nb-views').innerHTML = [['list', I.list, T.nb_list], ['cal', I.cal, T.nb_cal]]
+    $('nb-views').innerHTML = [['list', I.list, T.nb_list], ['cal', I.cal, T.nb_cal], ['review', I.review, T.lr_rv_tab]]
       .map(([k, ico, name]) => `<button type="button" role="radio" data-k="${k}" aria-checked="${k === view}" ${tipped(name)}>${ico}</button>`).join('');
     $('nb-views').onclick = (e) => {
       const b = e.target.closest('button[data-k]');
       if (!b || b.dataset.k === view) return;
-      view = b.dataset.k; keep(); render();
+      view = b.dataset.k;
+      if (view === 'review') { history.replaceState(null, '', '#review'); if (window.TFReview) window.TFReview.refresh(); }
+      else { if (location.hash === '#review') history.replaceState(null, '', location.pathname + location.search); keep(); }
+      render();
     };
   }
   labels();

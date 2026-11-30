@@ -65,7 +65,7 @@
   POST /api/export            {paper, lang, langs: "current" | "all", kinds: ["hl", "note", "ask"], pdf}: the paper as one
                               HTML file: its levels, the reader's notes of the kinds chosen, and (pdf) its original PDF
                               with PDF.js, for the side-by-side view
-  POST /api/ask               {paper, id, question, req, tools}: the model answers a note's question; the answer is stored in it
+  POST /api/ask               {paper, id, question, req, tools, guide}: the model answers a note's question; the answer is stored in it
                               (tools: an agent on this computer looks it up on the web with its own tools: agents.py)
   POST /api/ask/stop          {req}: that question stopped: its answer, when it comes, is not stored
   POST /api/record            {items: [{paper, note}], ui, kind: "digest" | "ask", question}: a document of the library made
@@ -76,9 +76,20 @@
   POST /api/record/raw        {items, ui}: the notes themselves, as they are, Markdown for Obsidian ({name, text}); no model
   GET  /api/record/templates  ?ui=: the ways to write from notes: three built in, then the reader's own ([{id, name, prompt?, own}])
   POST /api/record/templates  {op: "put", id?, name, prompt} | {op: "delete", id}: one of the reader's own kept or taken out; the list
-  POST /api/ask               {paper, id, question, req, tools}: the model answers a note's question; the answer is stored in it
+  POST /api/ask               {paper, id, question, req, tools, guide}: the model answers a note's question; the answer is stored in it
                               (tools: an agent on this computer looks it up on the web with its own tools: agents.py)
   POST /api/ask/stop          {req}: that question stopped: its answer, when it comes, is not stored
+                              (/api/ask with guide: the reader led to the answer a step at a time, notes.GUIDE)
+  GET  /api/learn/<id>        the reader's cards and explanations on a document (learn.py): {cards, explains, due}
+  POST /api/learn/<id>        {op: "grade", g: 1-4, id | kind, target, note?, lang, front?, back?}: a card graded (made if
+                              new), its next review scheduled; {op: "add", kind, target | note, lang}; {op: "delete", id};
+                              {op: "forget", explain}: an explanation out, with its cards not reviewed yet
+  POST /api/learn/explain     {paper, section (none: the whole text), text, lang, ui}: the reader's explanation compared
+                              with the text by the model ({explain, cards}: what they got, missed, got wrong; a card each)
+  GET  /api/review            ?ahead=1: the cards due in the whole library, the most overdue first, each with its faces as
+                              the text reads now ({cards, total, due, soon}); ahead: every card, the soonest first
+  GET  /api/review/export     ?fmt=anki | obsidian: every card as a file for Anki's import or Obsidian's Spaced
+                              Repetition plugin ({name, text})
   POST /api/papers/delete     {paper}: move a paper to papers/.trash, kept 30 days (not while it is being generated); the
                               list. Or {papers: [ids]}: each that can go; {papers: the list, deleted: [ids], busy: [ids]}
   POST /api/papers/restore    {papers: [ids]}: those deleted last back from papers/.trash, in their folders (the
@@ -121,11 +132,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import __version__, adapt, agents, bridges, build, corrections, engine, fetch, fold, ids, langs, library, llm, local, models, news, notes, office, pdf, pdfdoc, pdffigs, pdftext, pipeline, providers, record, store, zotero
+from . import __version__, adapt, agents, bridges, build, corrections, engine, fetch, fold, ids, langs, learn, library, llm, local, models, news, notes, office, pdf, pdfdoc, pdffigs, pdftext, pipeline, providers, record, store, zotero
 
 STATIC = {"app.js": "text/javascript", "app.css": "text/css", "reader.js": "text/javascript",
           "reader.css": "text/css", "i18n.js": "text/javascript", "tutorial.js": "text/javascript", "webmcp.js": "text/javascript",
-          "notes.js": "text/javascript", "notes.css": "text/css"}
+          "notes.js": "text/javascript", "notes.css": "text/css", "study.js": "text/javascript", "review.js": "text/javascript"}
 # fonts and KaTeX, kept here so that no page asks another server for them (web/vendor)
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 VENDOR_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".woff2": "font/woff2",
@@ -784,6 +795,15 @@ def make_handler(jobs):
                 m = re.fullmatch(r"/api/notes/([\w.-]+)", u.path)
                 if m and store.valid_id(m.group(1)) and (store.pdir(m.group(1)) / "meta.json").exists():
                     return self.json(notes.read(m.group(1)))
+                if u.path == "/api/review":
+                    return self.json(learn.due(listed(), ahead=bool((parse_qs(u.query).get("ahead") or [""])[0])))
+                if u.path == "/api/review/export":
+                    fmt = (parse_qs(u.query).get("fmt") or ["anki"])[0]
+                    name, text = learn.obsidian(listed()) if fmt == "obsidian" else learn.anki(listed())
+                    return self.json({"name": name, "text": text})
+                m = re.fullmatch(r"/api/learn/([\w.-]+)", u.path)
+                if m and store.valid_id(m.group(1)) and (store.pdir(m.group(1)) / "meta.json").exists():
+                    return self.json(learn.summary(m.group(1)))
                 if u.path == "/api/record/templates":
                     return self.json(record.templates((parse_qs(u.query).get("ui") or ["en"])[0]))
                 m = re.fullmatch(r"/api/record/([\w.-]+)/obsidian", u.path)
@@ -1031,6 +1051,40 @@ def make_handler(jobs):
                         return self.json({"error": "no-pdf"}, 502)
                     PAGES.pop(m.group(1), None)
                     return self.json({"cut": n})
+                if u.path == "/api/learn/explain":
+                    pid = str(body.get("paper", ""))
+                    if not store.valid_id(pid) or not (store.pdir(pid) / "meta.json").exists():
+                        return self.json({"error": "no such paper"}, 404)
+                    try:
+                        spec = models.ask_spec()
+                    except RuntimeError:
+                        return self.json({"error": "no-model"}, 503)
+                    try:
+                        return self.json(learn.explain(pid, str(body.get("section") or "") or None, str(body.get("text") or ""), spec,
+                                                       lang=str(body.get("lang") or "") or None, ui=str(body.get("ui") or "")))
+                    except ValueError as e:
+                        return self.json({"error": str(e)}, 400)
+                    except Exception as e:   # the model failed: nothing is kept, the reader can send it again
+                        return self.json({"error": str(e)[:600]}, 502)
+                m = re.fullmatch(r"/api/learn/([\w.-]+)", u.path)
+                if m and store.valid_id(m.group(1)) and (store.pdir(m.group(1)) / "meta.json").exists():
+                    pid, op = m.group(1), body.get("op")
+                    try:
+                        if op == "grade":
+                            return self.json(learn.grade(pid, body.get("g"), cid=body.get("id") or None, kind=body.get("kind"),
+                                                         target=body.get("target"), note=body.get("note"), lang=body.get("lang"),
+                                                         front=str(body.get("front") or ""), back=str(body.get("back") or "")))
+                        if op == "add":
+                            return self.json(learn.add(pid, body.get("kind"), body.get("target"), body.get("note"), body.get("lang"),
+                                                       str(body.get("front") or ""), str(body.get("back") or "")))
+                        if op == "delete":
+                            return self.json(learn.summary(pid) if learn.delete(pid, str(body.get("id", ""))) else {})
+                        if op == "forget":
+                            learn.forget_explain(pid, str(body.get("explain", "")))
+                            return self.json(learn.summary(pid))
+                        return self.json({"error": "unknown op"}, 400)
+                    except (ValueError, TypeError) as e:
+                        return self.json({"error": str(e)}, 400)
                 m = re.fullmatch(r"/api/notes/([\w.-]+)", u.path)
                 if m and store.valid_id(m.group(1)) and (store.pdir(m.group(1)) / "meta.json").exists():
                     try:
@@ -1127,7 +1181,7 @@ def make_handler(jobs):
                             spec = {**spec, "skill": skill}
                         return self.json(notes.ask(pid, str(body.get("id", "")), str(body.get("question", "")).strip()[:2000],
                                                    spec, ui=str(body.get("ui") or ""),
-                                                   req=str(body.get("req") or "")[:40] or None))
+                                                   req=str(body.get("req") or "")[:40] or None, guide=bool(body.get("guide"))))
                     except notes.Stopped:
                         return self.json({"error": "stopped"}, 409)
                     except ValueError as e:

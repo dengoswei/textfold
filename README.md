@@ -189,6 +189,15 @@ Your questions can go to a stronger model than the one that writes the levels: *
 | ⌘ / Ctrl or Shift + click in the sidebar | pick several documents, to move into a folder or delete together |
 | The pin, at the top of the sidebar | keep the sidebar open beside the text |
 
+## Learn it, not only read it
+
+The levels are already questions and answers: a section's title cues its takeaway, a paragraph's topic its point, and the
+author's sentences check them. **Study**, in the top bar, asks you before you read (**Predict**), after (**Recall**), and has
+you **Explain** a section in your own words, typed or dictated, which the model checks against that section's lines alone.
+What you miss comes back on a schedule in **Notes › Review** (FSRS, as Anki has it), or goes out to Anki and Obsidian.
+**Guide me**, beside a question, leads you to the answer a step at a time instead of giving it. **Listen** reads the text
+aloud at the level you are reading. **Save › Copy for NotebookLM** takes the text there. [docs/learning.md](docs/learning.md)
+
 ## Works with your tools
 
 Bring a text in from your Zotero library, link what you read to your Obsidian notes, and fold your agent's replies where you work. (Your browser: [above ↑](#works-in-your-browser).)

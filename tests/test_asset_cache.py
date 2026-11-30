@@ -81,9 +81,10 @@ class AssetCache(unittest.TestCase):
                 self.assertEqual(headers["Cache-Control"], "no-store")
 
     def test_landing_and_reader_version_only_shared_assets(self):
-        page = set(server.STATIC) - {"notes.js", "notes.css"}   # (the notes page's own: /notes, below)
-        for path, expected in (("/", page - {"reader.js"}), (f"/p/{self.pid}", page),
-                               ("/notes", page - {"reader.js"} - {"webmcp.js"} | {"notes.js", "notes.css"})):
+        # (the notes page's own: /notes, below; and the reader's Study, study.js, and the notes page's Review, review.js)
+        page = set(server.STATIC) - {"notes.js", "notes.css", "study.js", "review.js"}
+        for path, expected in (("/", page - {"reader.js"}), (f"/p/{self.pid}", page | {"study.js"}),
+                               ("/notes", page - {"reader.js"} - {"webmcp.js"} | {"notes.js", "notes.css", "review.js"})):
             with self.subTest(path=path):
                 status, headers, body = self.get(path)
                 self.assertEqual(status, 200)

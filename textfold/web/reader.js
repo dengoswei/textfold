@@ -2506,9 +2506,9 @@
       : x.demo ? `<div class="np-demo">${esc(t.n_demo)} <a href="${REPO}" target="_blank" rel="noopener">${esc(t.n_demo_link)} →</a></div>`
       : x.error ? `<div class="np-err">${esc(t.n_failed)}: ${esc(x.error)}</div>`
       : `<div class="np-a">${answerHtml(x.a)}</div>` + (/\[\[/.test(x.a || '') ? '' : (x.cites && x.cites.length ? `<div class="np-cites">${x.cites.map((c) => `<button type="button" class="np-cite" data-to="${esc(c)}">${esc(citeLabel(c))}</button>`).join('')}</div>` : '')) +   // an answer from before inline citations: its list
-        (last && x.next && x.next.length ? `<div class="np-next">${tryRow(x.next)}</div>` : '');
+        (last && ((x.next && x.next.length) || x.guide) ? `<div class="np-next">${tryRow([...(x.next || []), ...(x.guide ? [t.lr_reveal_answer] : [])])}</div>` : '');
     const out = del && !x.pending ? `<button type="button" class="np-tdel" data-turn="${k}" title="${esc(t.n_turn_del)}" aria-label="${esc(t.n_turn_del)}">×</button>` : '';
-    return `<div class="np-turn">${out}<div class="np-q">${esc(x.q)}</div>${said}</div>`;
+    return `<div class="np-turn${x.guide ? ' guided' : ''}">${out}<div class="np-q">${esc(x.q)}</div>${said}</div>`;
   }
   // the field to ask in, with its send button; while a question is under way the button stops it, and the next question
   // can be written meanwhile, to be sent once the answer is in
@@ -2519,13 +2519,28 @@
   let askTools = false;
   const TOOLS = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.6 3.2a4 4 0 0 0-4.9 5.2l-4.4 4.4a1.6 1.6 0 0 0 2.3 2.3l4.4-4.4a4 4 0 0 0 5.2-4.9l-2.3 2.3-2.1-.5-.5-2.1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>';
   const toolsHere = () => !!(D.app && window.DRApp && window.DRApp.askAgent && window.DRApp.askAgent());
+  // "Guide me", beside a question: the model leads the reader to the answer a step at a time (a question back, the
+  // paragraph to read) instead of giving it, and gives it once they have tried twice or ask (notes.py, GUIDE); kept for
+  // the reader's next questions in this browser
+  let askGuide = store.get('textfold.guide') === '1';
+  const GUIDE = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m12.8 7.2-1.7 3.9-3.9 1.7 1.7-3.9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
   function composer(cls, placeholder, value, waiting) {
     const t = T[ui], tools = toolsHere();
-    return `<div class="np-compose${tools ? ' has-tools' : ''}"><textarea class="${cls}" rows="2" placeholder="${esc(placeholder)}">${esc(value)}</textarea>` +
+    return `<div class="np-compose${tools ? ' has-tools' : ''}${D.app ? ' has-guide' : ''}"><textarea class="${cls}" rows="2" placeholder="${esc(placeholder)}">${esc(value)}</textarea>` +
+      (D.app && !waiting ? `<button type="button" class="np-guide${askGuide ? ' on' : ''}" aria-pressed="${askGuide}" title="${esc(t.lr_guide_tip)}" aria-label="${esc(t.lr_guide)}">${GUIDE}</button>` : '') +
       (tools && !waiting ? `<button type="button" class="np-tools${askTools ? ' on' : ''}" aria-pressed="${askTools}" title="${esc(t.n_tools_tip)}" aria-label="${esc(t.n_tools)}">${TOOLS}</button>` : '') +
       (waiting ? `<button type="button" class="np-stop" title="${esc(t.n_stop)}" aria-label="${esc(t.n_stop)}"><i></i></button>`
         : `<button type="button" class="np-send" title="${esc(t.n_send)}" aria-label="${esc(t.n_send)}"${value.trim() ? '' : ' disabled'}>${SEND}</button>`) + '</div>' +
-      (tools ? `<p class="np-tools-on"${askTools ? '' : ' hidden'}>${esc(t.n_tools_on)}</p>` : '');
+      (tools ? `<p class="np-tools-on"${askTools ? '' : ' hidden'}>${esc(t.n_tools_on)}</p>` : '') +
+      (D.app ? `<p class="np-guide-on"${askGuide ? '' : ' hidden'}>${esc(t.lr_guide_on)}</p>` : '');
+  }
+  function flipGuide(b) {
+    askGuide = !askGuide;
+    store.set('textfold.guide', askGuide ? '1' : '0');
+    for (const x of document.querySelectorAll('.np-guide')) { x.classList.toggle('on', askGuide); x.setAttribute('aria-pressed', String(askGuide)); }
+    for (const x of document.querySelectorAll('.np-guide-on')) x.hidden = !askGuide;
+    const field = b.closest('.np-compose').querySelector('textarea');
+    if (field) field.focus();
   }
   function flipTools(b) {   // (in place: what is being written, and where, stay)
     askTools = !askTools;
@@ -2569,6 +2584,7 @@
     npop.innerHTML = `<div class="np-quote${a.shown ? ` ai l${a.level}` : ''}${ask ? ` tn-${toneOf(n)}` : toneCls(n)}"><span class="np-where">${esc(whereA(a))}</span> ${texLite(clipTex(q, 160))}` +
       `${at ? `<span class="np-at">${esc(at)}</span>` : ''}</div>${body}` +
       (draft ? '' : `<div class="np-acts">${!ask && !whole(a) ? `${swatches('shade', toneOf(n), shadeOf(n))}<button type="button" data-act="ask">${esc(t.n_ask)}</button>` : ''}` +
+        (D.app && !whole(a) ? `<button type="button" data-act="review" title="${esc(t.lr_note_tip)}">${esc(t.lr_note)}</button>` : '') +
         `<button type="button" data-act="link">${esc(t.n_copy)}</button><button type="button" data-act="del">${esc(t.n_delete)}</button></div>`);
     texify(npop);
     npop.hidden = false;
@@ -2619,6 +2635,7 @@
     if (b.classList.contains('np-ask')) { fillAsk(npop.querySelector('.np-input'), b.dataset.q); return; }
     if (b.classList.contains('np-send')) { sendPop(); return; }
     if (b.classList.contains('np-tools')) { flipTools(b); return; }
+    if (b.classList.contains('np-guide')) { flipGuide(b); return; }
     if (b.classList.contains('np-stop')) { stopAsk(n); return; }
     if (b.classList.contains('np-tdel')) { deleteTurn(n, +b.dataset.turn); return; }
     if (b.classList.contains('np-cite') && b.dataset.to) { closeNote(); showEvidence(b.dataset.to, targetEl(n.anchor)); return; }
@@ -2640,6 +2657,9 @@
     else if (b.dataset.act === 'ask') { closeNote(); openNote({ id: noteId(), kind: 'ask', anchor: n.anchor, text: '', thread: [] }, true); }
     else if (b.dataset.act === 'link') {
       navigator.clipboard.writeText(noteLink(n)).then(() => { b.textContent = T[ui].n_copied; }, () => {});
+    } else if (b.dataset.act === 'review') {   // a card of its own, asked again on a schedule (learn.py; the notes page's Review)
+      post(`/api/learn/${encodeURIComponent(D.meta.id)}`, { op: 'add', kind: 'note', note: n.id, lang: n.anchor.lang || lang })
+        .then(() => { b.textContent = T[ui].lr_noted; b.disabled = true; }, () => {});
     }
   });
   addEventListener('mousedown', (e) => { if (popNote && !npop.contains(e.target) && !e.target.closest('.ncard, .hl, .hlsp')) closeNote(); });
@@ -2690,7 +2710,7 @@
     }
     if (asking.has(n.id)) return;
     const done = turnsOf(n).filter((x) => x.a), qlang = (turnsOf(n).find((x) => x.lang) || {}).lang || lang;
-    const note = { ...n, kind: 'ask', thread: [...done, { q, a: '', pending: true, lang: qlang }] };
+    const note = { ...n, kind: 'ask', thread: [...done, { q, a: '', pending: true, lang: qlang, ...(askGuide ? { guide: true } : {}) }] };
     delete note.ask;
     const mine = { req: noteId(), ctl: new AbortController(), q, before: notes.find((x) => x.id === n.id) || null };
     asking.set(n.id, mine);
@@ -2698,7 +2718,7 @@
     if (popNote && popNote.id === n.id) openNote(note);
     if (chatNote && chatNote.id === n.id) openChat(note);
     let answered;
-    try { answered = await post('/api/ask', { paper: D.meta.id, id: note.id, question: q, ui: readerLang, req: mine.req, ...(skill ? { skill } : {}), tools: askTools && toolsHere() }, mine.ctl.signal); }
+    try { answered = await post('/api/ask', { paper: D.meta.id, id: note.id, question: q, ui: readerLang, req: mine.req, ...(skill ? { skill } : {}), tools: askTools && toolsHere(), guide: askGuide }, mine.ctl.signal); }
     catch (err) {
       if (mine.ctl.signal.aborted || err.message === 'stopped') return;   // (stopAsk put it all back)
       answered = { ...note, thread: [...done, { q, a: '', lang: qlang, error: String(err.message || err).slice(0, 200) }] };
@@ -2778,6 +2798,7 @@
     else if (b.classList.contains('np-cite') && b.dataset.to) showEvidence(b.dataset.to, null);
     else if (b.classList.contains('np-send')) chatSend(chat.querySelector('.ch-input'));
     else if (b.classList.contains('np-tools')) flipTools(b);
+    else if (b.classList.contains('np-guide')) flipGuide(b);
     else if (b.classList.contains('np-stop') && chatNote) stopAsk(chatNote);
     else if (b.classList.contains('np-tdel') && chatNote) deleteTurn(chatNote, +b.dataset.turn);
   });
@@ -3729,6 +3750,7 @@
       <div class="sv-row"><div class="sv-l">${esc(t.sv_incl)}</div><div class="sv-boxes">${box('hl', t.sv_hl)}${box('note', t.sv_notes)}${box('ask', t.sv_asks)}${para}</div></div>
       <div class="sv-row"><div class="sv-l">${esc(t.sv_fmt)}</div><div class="sv-opts sv-fmts">${fmts.map((f) => radio('fmt', f, fmtName[f])).join('')}</div></div>
       ${langs ? `<div class="sv-row"><div class="sv-l">${esc(t.sv_langs)}</div><div class="sv-opts sv-fmts">${radio('langs', 'current', t.sv_lang_cur.replace('{lang}', nameOf(lang)))}${radio('langs', 'all', t.sv_lang_all.replace('{n}', AVAIL.length))}</div></div>` : ''}
+      ${sv.what === 'whole' ? `<div class="sv-row"><div class="sv-l">NotebookLM</div><div class="sv-nblm"><button type="button" class="sv-nb" title="${esc(t.lr_nlm_tip)}">${esc(t.lr_nlm_btn.replace('{level}', t.levels[level]))} ↗</button><em>${esc(t.lr_nlm_tip)}</em></div></div>` : ''}
       <p class="sv-lic">${esc(t.sv_lic)}</p>
       ${err ? `<p class="sv-err">${esc(err)}</p>` : ''}
       <div class="sv-acts"><button type="button" class="sv-cancel">${esc(t.cancel)}</button><button type="submit" class="sv-go"${sv.what === 'marks' && !picked ? ' disabled' : ''}>${esc(t.sv_go)}</button></div>
@@ -3748,7 +3770,15 @@
     const again = svdlg.querySelector(`input[name="${at.name}"][value="${at.value}"]`);
     if (again) again.focus();
   });
-  svdlg.addEventListener('click', (e) => { if (e.target === svdlg || e.target.closest('.sv-x, .sv-cancel')) svdlg.close(); });
+  svdlg.addEventListener('click', (e) => {
+    if (e.target === svdlg || e.target.closest('.sv-x, .sv-cancel')) { svdlg.close(); return; }
+    const nb = e.target.closest('.sv-nb');
+    if (!nb) return;
+    // NotebookLM has no way in for another program (its API is Google Cloud's, for organizations): the text goes by the
+    // clipboard, at the level being read, with the notes chosen, and NotebookLM opens to paste it as a source
+    const done = () => { nb.textContent = T[ui].lr_nlm_done; window.open('https://notebooklm.google.com/', '_blank', 'noopener'); };
+    navigator.clipboard.writeText(docMarkdown(new Set(sv.kinds))).then(done, () => { nb.textContent = T[ui].lr_nlm_fail; });
+  });
   svdlg.addEventListener('submit', (e) => { e.preventDefault(); doSave(); });
   savebtn.addEventListener('click', (e) => { e.stopPropagation(); openSave(); });
   // where a file goes, the reader chooses: the app's own save dialog, or the browser's (Chrome's file picker); a browser
@@ -5373,7 +5403,41 @@ math { font-size: 1.05em; }
     document.title = name || D.meta.title;
     applyLang();
   }
-  window.__reader = { setLevel, setLang, setUi, rename, review: setReview, reviewGo, get ui() { return ui; }, zoomBy, addTranslation, translated, get gaps() { return GAPS; },
+  // ── study (study.js): a paragraph's levels and a section's, as plain text in the language being read, and where the
+  //    reader is ──
+  const plainOf = (toks) => (toks && toks.length ? toksText(toks, 0, toks.length - 1) : '');
+  const study = {
+    data: D,
+    unit(uid) {
+      if (!U[uid] || !U[uid].lad) return null;
+      const v = view(uid), brief = v.brief || [], tn = Math.min(v.tn || 0, brief.length);
+      const sents = (v.sents || []).map(([a, b]) => (b > a ? toksText(v.toks, a, b - 1) : ''));
+      return { id: uid, topic: plainOf(v.topic), take: tn ? toksText(brief, 0, tn - 1) : '', reason: tn < brief.length ? toksText(brief, tn, brief.length - 1) : '',
+        key: plainOf(brief), brief: (v.ev || []).filter((k) => k < sents.length).map((k) => sents[k]), full: sents.join(' '), local: U[uid].lad.model === 'local' };
+    },
+    section(cid) {
+      const c = D.chunks.find((x) => x.id === cid);
+      if (!c) return null;
+      const lad = (trOf(c) && trOf(c).lad) || c.lad, take = lad && lad.take ? lad.take : [];
+      return { id: c.id, num: c.num || '', title: secTitle(c), take: plainOf(take), topic: lad && lad.topic ? lad.topic.filter((i) => i < take.length).map((i) => tokPlain(take[i])).join(' ') : '',
+        units: c.units.filter((uid) => U[uid] && U[uid].lad) };
+    },
+    // the section being read, and the paragraph
+    here() {
+      const el = viewAnchor();
+      const uid = el && el.dataset.u;
+      if (uid && chunkOf[uid]) return { unit: uid, section: chunkOf[uid].id };
+      const sc = el && secOfEl(el);
+      return sc ? { unit: null, section: sc.c.id } : { unit: null, section: null };
+    },
+    show(uid) { if (unitEl.has(uid)) showEvidence(uid, null); },
+    showSection(cid) { const sc = secs.get(cid); if (sc) go(sc.hd, null); },
+    el(uid) { return unitEl.get(uid) || null; },
+    head(cid) { const sc = secs.get(cid); return sc ? sc.hd : null; },
+    get T() { return T[ui]; }, get lang() { return lang; }, get level() { return level; }, get ui() { return ui; }, readerLang: () => readerLang,
+    post, esc, texify, htmlLang: () => I18N.htmlLang(lang),
+  };
+  window.__reader = { setLevel, setLang, setUi, rename, review: setReview, reviewGo, study, get ui() { return ui; }, zoomBy, addTranslation, translated, get gaps() { return GAPS; },
     get compared() { if (!cmp || !cmp.grams) return null; const ids = [...order.keys()]; return { units: ids.length, found: ids.filter((id) => locate(id)).length, words: cmp.words.length }; }, get level() { return level; }, get lang() { return lang; }, get pos() { return pos; },
     get staged() { return !!stage; }, get _caps() { return caps; }, get keyframes() { return caps.map((c) => (c ? c.P.size : 0)); },
     // holding the zoom at a position, as a hand would (for looking at the motion frame by frame)

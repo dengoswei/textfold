@@ -180,6 +180,23 @@ and each page you drew on is given where you use it, as a Markdown link [its tit
 comes first."""
 
 
+# a question asked with "Guide me" on (reader.js composer): the reader is led to the answer, a step at a time, as a tutor
+# leads, rather than given it; an answer handed over is learned less than one found (a model that answers outright helps
+# practice and harms the exam after it: Bastani et al., PNAS 2025). The answer comes once they have tried twice or ask.
+GUIDE = """Guide the reader to the answer rather than giving it, as a good tutor does. Unless the conversation above shows
+they have tried at least twice already, or they ask for the answer outright, do not state the answer. Instead, in at most
+70 words: if they offered an answer, say in a line what is right in it and what is not yet; then ask one short question that
+takes them one step closer, and point them to the paragraph to read, by its number, like [[12]]. Never ask more than one
+question at a time. Once they have tried twice, or ask for the answer, give it plainly in at most 120 words, citing as below,
+and say what their tries got right."""
+ALSO = """Also give: the answer in one sentence of at most 20 words, with no numbers (takeaway); and two short questions a reader of
+this paper might ask next (next): answerable from the paper, different from what has been asked, at most 15 words each, in the
+language of the question."""
+GUIDE_ALSO = """Also give: the step you ask them to take, or the answer once you give it, in one sentence of at most 20 words, with
+no numbers (takeaway); and two short replies the reader might give next (next), at most 12 words each, in the language
+of the question."""
+
+
 FULL_TOKENS = 60000   # the paper in full for every question, when it is no longer: about 240,000 characters of English
                       # or 60,000 of Chinese, which a model of 128k tokens reads with room left to answer
 FULL_HEAD = "The paper in full, section by section, each paragraph in the authors' words after its number:"
@@ -209,7 +226,7 @@ def _full(doc, tag):
     return "\n\n".join(((head + "\n") if head else "") + "\n".join(f"[{tag(u)}] {texts[u]}" for u in us) for head, us in secs if us)
 
 
-def prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=True):
+def prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=True, guide=False):
     """What the model is given: the paper in full when it is short enough (full, and FULL_TOKENS), first, so that a
     service that keeps a prompt's beginning (DeepSeek, OpenAI) reads it once for every question about it. Then where
     the reader is and whose words they selected, the selection and its paragraph (or its section), the conversation so
@@ -217,7 +234,8 @@ def prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=Tru
     section, the selection's paragraph (or its section's points; or, for a question about the whole paper, every
     paragraph's point), and passages from anywhere in it that share the question's words. Paragraphs go by short
     numbers ([12]), which the answer cites inline and ask() turns back into paragraph ids: a number is copied right
-    far more often than an id like S3.SS2.p4.1. Returns the prompt and the numbers: {"12": "S3.SS2.p4.1", ...}."""
+    far more often than an id like S3.SS2.p4.1. guide: the reader asked to be led to the answer rather than given it
+    (GUIDE). Returns the prompt and the numbers: {"12": "S3.SS2.p4.1", ...}."""
     nums = {}
     tag = lambda uid: nums.setdefault(uid, str(len(nums) + 1))  # noqa: E731
     paper = _full(doc, tag) if full else None
@@ -287,6 +305,9 @@ Abstract: {abstract}
 {passages or "(none)"}
 
 """
+    how = GUIDE if guide else ("Conclusion first, then\nthe grounds. Be precise about what the paper says, and say so when it does "
+                               f"not say it. At most {200 if whole else 120} words;")
+    also = GUIDE_ALSO if guide else ALSO
     text = f"""{head}A reader of this paper {"asked about it" if whole else "selected some text and asked about it"}.
 
 {about}The paper, one line per section:
@@ -299,17 +320,14 @@ Abstract: {abstract}
 {elsewhere}{talk}The question:
 {question}
 
-Answer in the language the question is written in (when that is unclear, in {langs.name(ui or lang)}). Conclusion first, then
-the grounds. Be precise about what the paper says, and say so when it does not say it. At most {200 if whole else 120} words;
+Answer in the language the question is written in (when that is unclear, in {langs.name(ui or lang)}). {how}
 Markdown is fine, math as $...$.{TOOLS if tools else ""}
 
 Cite as you write: right after each statement drawn from the paper, put the number of the paragraph that bears it out most
 directly in double brackets, like [[12]], or two, [[12]][[30]], when one is not enough. Every statement from the paper carries
 a number, and only numbers listed here are used. A sentence that is your own inference or general knowledge rather than the paper's ends with [[?]].
 
-Also give: the answer in one sentence of at most 20 words, with no numbers (takeaway); and two short questions a reader of
-this paper might ask next (next): answerable from the paper, different from what has been asked, at most 15 words each, in the
-language of the question.
+{also}
 
 Paragraphs you may cite:
 {citable}
@@ -371,9 +389,9 @@ def _cited(answer, nums, units):
     return answer, cites
 
 
-def ask(pid, nid, question, spec, timeout=300, ui=None, req=None):
+def ask(pid, nid, question, spec, timeout=300, ui=None, req=None, guide=False):
     """Answer a question in note nid's conversation with the model, add the turn to the note, and return the note.
-    Stopped meanwhile (stop, by req): Stopped, and the note as it is."""
+    Stopped meanwhile (stop, by req): Stopped, and the note as it is. guide: led to the answer (GUIDE), the turn says so."""
     doc = store.assemble(pid)
     with _LOCK:
         note = next((n for n in read(pid)["notes"] if n["id"] == nid), None)
@@ -384,14 +402,14 @@ def ask(pid, nid, question, spec, timeout=300, ui=None, req=None):
     tools = isinstance(spec, dict) and bool(spec.get("tools"))   # (looked up on the web by the agent: the time that takes)
     timeout = max(timeout, 900) if tools else timeout
     ui = ui if ui in langs.LANGS else None
-    text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools)
+    text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools, guide=guide)
     call = lambda text: llm.call(text, ASK_SCHEMA, spec, store.pdir(pid) / "llm-cache", timeout=timeout, system=kinds.adapt(SYSTEM_ASK, doc["meta"]))  # noqa: E731
     try:
         rec, _ = call(text)
     except RuntimeError as e:   # the paper in full, more than this model takes: asked again as a long paper is
         if kinds.adapt(FULL_HEAD, doc["meta"]) not in text or not TOO_LONG.search(str(e)):
             raise
-        text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools, full=False)
+        text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools, full=False, guide=guide)
         rec, _ = call(text)
     out = rec["out"]
     answer, cites = _cited(out["answer"], nums, doc["units"])
@@ -403,7 +421,8 @@ def ask(pid, nid, question, spec, timeout=300, ui=None, req=None):
     nxt = [re.sub(r"\s+", " ", CITE.sub("", q)).strip() for q in (out.get("next") or []) if isinstance(q, str)]
     note["thread"] = done + [{"q": question, "a": answer, "takeaway": CITE.sub("", out["takeaway"]).strip(),
                               "cites": cites, "next": [q for q in nxt if q][:2],
-                              "model": spec["id"], "lang": lang, "at": now(), **({"tools": True} if tools else {})}]
+                              "model": spec["id"], "lang": lang, "at": now(), **({"tools": True} if tools else {}),
+                              **({"guide": True} if guide else {})}]
     note.pop("ask", None)
     note["kind"] = "ask"
     with _STOP_LOCK:   # (a stop and the answer crossing: the one second knows of the other)

@@ -4,18 +4,21 @@ One file per paper, papers/<id>/notes.json, in the format of docs/notes-format.m
 The notes are the reader's own: they are kept apart from the generated layers, and nothing here rewrites a layer.
 """
 import difflib
+import functools
+import inspect
 import json
 import math
 import re
+import sys
 import threading
 import time
 from collections import Counter
 
-from . import kinds, langs, llm, store
+from . import atomic, kinds, langs, llm, store
 from .tokens import plain
 
 FORMAT, VERSION = "textfold/notes", 1   # (files written under earlier names say "paperfold/notes" or "dynamic-reader/notes")
-_LOCK = threading.Lock()   # the server answers on several threads; one writer at a time
+_LOCK = threading.RLock()   # the server answers on several threads; one writer at a time (read takes it too: _load)
 _STOPPED = set()           # the questions the reader stopped (by their request's id), until their answers come back
 _STOP_LOCK = threading.Lock()
 
@@ -44,10 +47,41 @@ def kind(n):
     return "ask" if n.get("kind") == "ask" else "note" if (n.get("text") or "").strip() else "hl"
 
 
+def _parse(f):
+    try:
+        data = json.loads(store.read_text(f))
+    except ValueError:
+        return False
+    return data if isinstance(data, dict) else False
+
+
+def _load(f):
+    """notes.json as written; None when there is none. One that does not read (cut short, emptied by a sync) is moved
+    aside to notes.json.bad-<time>, kept to be recovered, rather than every read and write of the notes failing on it."""
+    if not f.exists():
+        return None
+    data = _parse(f)
+    if data is not False:
+        return data
+    with _LOCK:   # (read again inside: a writer of this process may have put a whole one in place meanwhile)
+        if not f.exists():
+            return None
+        data = _parse(f)
+        if data is not False:
+            return data
+        bad, n = f.with_name(f"{f.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}"), 1
+        while bad.exists():
+            bad, n = f.with_name(f"{f.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}-{n}"), n + 1
+        f.replace(bad)
+        print(f"textfold: {f} did not read as notes; moved aside to {bad.name}", file=sys.stderr, flush=True)
+        return None
+
+
 def read(pid):
     f = _file(pid)
-    if f.exists():
-        data = {**json.loads(store.read_text(f)), "format": FORMAT}   # (an older file's name for the same format, renewed)
+    data = _load(f)
+    if data is not None:
+        data = {**data, "format": FORMAT}   # (an older file's name for the same format, renewed)
         base = store.text_lang(pid)
         if base != "en" and "en" not in store.languages(pid):
             for n in data.get("notes", []):
@@ -60,10 +94,7 @@ def read(pid):
 
 
 def _write(pid, data):
-    f = _file(pid)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(f)
+    atomic.write_json(_file(pid), data, indent=1)
 
 
 def _relabel(note, base):
@@ -81,10 +112,9 @@ def settle_base(pid, base):
     """Before a text in another language than English is first translated into English: its notes that said "en"
     (_relabel) say its own language in the file, so that "en" from then on is the translation."""
     with _LOCK:
-        f = _file(pid)
-        if base == "en" or not f.exists():
+        data = None if base == "en" else _load(_file(pid))
+        if data is None:
             return
-        data = json.loads(store.read_text(f))
         if any([_relabel(n, base) for n in data.get("notes", [])]):
             _write(pid, data)
 
@@ -401,16 +431,44 @@ def ask(pid, nid, question, spec, timeout=300, ui=None, req=None):
     answer = re.sub("\ue000(\\d+)\ue001", lambda m: held[int(m.group(1))], bare)
     cites += [c for c in more if c not in cites]
     nxt = [re.sub(r"\s+", " ", CITE.sub("", q)).strip() for q in (out.get("next") or []) if isinstance(q, str)]
-    note["thread"] = done + [{"q": question, "a": answer, "takeaway": CITE.sub("", out["takeaway"]).strip(),
+    return _settle(pid, nid, {"q": question, "a": answer, "takeaway": CITE.sub("", out["takeaway"]).strip(),
                               "cites": cites, "next": [q for q in nxt if q][:2],
-                              "model": spec["id"], "lang": lang, "at": now(), **({"tools": True} if tools else {})}]
-    note.pop("ask", None)
-    note["kind"] = "ask"
+                              "model": spec["id"], "lang": lang, "at": now(), **({"tools": True} if tools else {})}, req)
+
+
+def _spent(f):
+    """A question's stop forgotten once it is over, answered or failed (a stop of one whose model call failed stayed)."""
+    @functools.wraps(f)
+    def run(*a, **k):
+        try:
+            return f(*a, **k)
+        finally:
+            req = inspect.signature(f).bind(*a, **k).arguments.get("req")
+            if req:
+                with _STOP_LOCK:
+                    _STOPPED.discard(req)
+    return run
+
+
+ask = _spent(ask)
+
+
+def _settle(pid, nid, turn, req):
+    """An answer come back, put in its note as the note is now, not as it was when asked (minutes before: edited
+    since, or another question answered in it): its answered turns, then this one. The note deleted meanwhile is not
+    made again, and a question stopped is not kept: Stopped."""
     with _STOP_LOCK:   # (a stop and the answer crossing: the one second knows of the other)
         if req and req in _STOPPED:
             _STOPPED.discard(req)
             raise Stopped(req)
-        put(pid, note)
+        with _LOCK:
+            note = next((n for n in read(pid)["notes"] if n["id"] == nid), None)
+            if not note:
+                raise Stopped(req)
+            note["thread"] = [t for t in turns(note) if t.get("a")] + [turn]
+            note.pop("ask", None)
+            note["kind"] = "ask"
+            put(pid, note)
     return note
 
 

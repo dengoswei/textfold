@@ -48,7 +48,18 @@ def _links(doc, cfg, cache, log, force, jobs, progress):
 SHOW_EVERY = 1.5   # seconds: a translation shown as it is made is written at most this often (and its first section at once)
 
 
-def _shown(pid, doc, lang, base, model, shown):
+def _save_tr(pid, doc, lang, base, model, was, partial=False, relevel=()):
+    """The translation written, the reader's corrections laid over it first, under the paper's lock (corrections.save):
+    a correction saved while it was made (minutes of model calls) is in it, and the paragraphs that correction marked
+    to be generated again stay marked (those marked since was, the layer as read before it was made)."""
+    with corrections.paper_lock(pid):
+        now = set((store.read(pid, f"tr-{lang}") or {}).get("relevel") or []) - set((was or {}).get("relevel") or [])
+        corrections.apply(pid, doc, lang)
+        marks = sorted((set(relevel) | now) & set(doc["units"]))
+        store.save_tr(doc, lang, base, model, partial=partial, **({"relevel": marks} if marks else {}))
+
+
+def _shown(pid, doc, lang, base, model, shown, was=None):
     """What translate.build tells each time a section is in: the translation so far written (partial), for the page to
     show; at most every SHOW_EVERY seconds, the first at once. shown(n): the sections written."""
     state = {"at": 0.0, "n": 0}
@@ -59,8 +70,7 @@ def _shown(pid, doc, lang, base, model, shown):
         if state["at"] and now - state["at"] < SHOW_EVERY:
             return
         state["at"] = now
-        corrections.apply(pid, doc, lang)   # (the reader's own corrections, on what is shown too)
-        store.save_tr(doc, lang, base, model, partial=True)
+        _save_tr(pid, doc, lang, base, model, was, partial=True)   # (the reader's own corrections, on what is shown too)
         if shown:
             shown(sum(1 for c in doc["chunks"] if lang in c.get("tr", {})))
     return sink
@@ -146,11 +156,10 @@ def generate(ref, lang, cfg, force=False, jobs=4, progress=lambda *a: None, log=
             if not force and (tr is None or (tr.get("partial") and tr.get("base") == en["version"])):
                 if tr is not None:
                     store.apply_tr(doc, lang, tr)   # (what a translation stopped before had: in, while the rest comes)
-                sink = _shown(pid, doc, lang, en["version"], model, shown)
+                sink = _shown(pid, doc, lang, en["version"], model, shown, tr)
             translate.build(doc, lang, task(cfg, "translate"), cache, jobs=jobs, log=log, progress=lambda a, b: progress("translate", a, b), force=again, stop=stop, sink=sink)
             check()
-            corrections.apply(pid, doc, lang)   # (the reader's own: the sentences they rewrote)
-            store.save_tr(doc, lang, en["version"], model)
+            _save_tr(pid, doc, lang, en["version"], model, tr)   # (the reader's own: the sentences they rewrote)
         elif cfg is not None:
             store.apply_tr(doc, lang, tr)
             was = tr.get("model") or model
@@ -160,13 +169,12 @@ def generate(ref, lang, cfg, force=False, jobs=4, progress=lambda *a: None, log=
                 check()
                 left = translate.relevel(doc, lang, left, task(cfg, "translate"), cache, jobs=jobs, log=log, progress=lambda a, b: progress("translate", a, b), stop=stop)
                 check()
-                store.save_tr(doc, lang, en["version"], made_by, relevel=left)
+                _save_tr(pid, doc, lang, en["version"], made_by, tr, relevel=left)
             if translate.gaps(doc, lang):   # paragraphs it was stored without (a call that failed): asked for now
                 check()
                 translate.fill(doc, lang, task(cfg, "translate"), cache, jobs=jobs, log=log, progress=lambda a, b: progress("translate", a, b), stop=stop)
                 check()
-                corrections.apply(pid, doc, lang)
-                store.save_tr(doc, lang, en["version"], made_by, relevel=left)
+                _save_tr(pid, doc, lang, en["version"], made_by, tr, relevel=left)
     local.settle(pid)   # (its text edited: once generated in every language it was in, its edit history goes)
     progress("done", 1, 1)
     return pid

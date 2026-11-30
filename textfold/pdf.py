@@ -10,11 +10,11 @@ import threading
 import urllib.error
 import urllib.request
 
-from . import store
+from . import atomic, store
 from .fetch import UA, urlread
 
 LIMIT = 100 * 2**20       # no paper's PDF is larger; anything that is, is not one
-_lock = threading.Lock()  # two requests for the same paper download it once
+_lock = threading.Lock()  # two requests for the same paper download it once (and a PDF dropped meanwhile is not written over)
 
 
 def candidates(pid, meta):
@@ -59,9 +59,7 @@ def path(pid):
             except (urllib.error.URLError, OSError):
                 continue
             if data[:5] == b"%PDF-" and len(data) <= LIMIT:
-                tmp = f.with_suffix(".part")
-                tmp.write_bytes(data)
-                tmp.replace(f)
+                atomic.write_bytes(f, data)
                 return f
     return None
 
@@ -77,8 +75,6 @@ def keep(pid, data):
     """The reader's own copy of the paper's PDF, dropped on the pane: kept as its source.pdf. False if it is not one."""
     if data[:5] != b"%PDF-" or len(data) > LIMIT:
         return False
-    f = store.pdir(pid) / "source.pdf"
-    tmp = f.with_suffix(".part")
-    tmp.write_bytes(data)
-    tmp.replace(f)
+    with _lock:
+        atomic.write_bytes(store.pdir(pid) / "source.pdf", data)
     return True

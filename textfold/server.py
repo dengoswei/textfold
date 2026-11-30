@@ -93,7 +93,7 @@
                               the text reads now ({cards, total, due, soon}); ahead: every card, the soonest first
   GET  /api/review/export     ?fmt=anki | obsidian: every card as a file for Anki's import or Obsidian's Spaced
                               Repetition plugin ({name, text})
-  POST /api/papers/delete     {paper}: move a paper to papers/.trash, kept 30 days (not while it is being generated); the
+  POST /api/papers/delete     {paper}: move a paper to papers/.trash, kept 30 days (unless generating or answering); the
                               list. Or {papers: [ids]}: each that can go; {papers: the list, deleted: [ids], busy: [ids]}
   POST /api/papers/restore    {papers: [ids]}: those deleted last back from papers/.trash, in their folders (the
                               reader's Undo); {papers: the list, folders, restored: [ids]}
@@ -136,7 +136,7 @@ import traceback
 import urllib.parse
 import urllib.request
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -723,6 +723,9 @@ RAW_POSTS = re.compile(r"/api/files|/api/pdfs|/api/pdf/[\w.-]+")   # (a file's b
 
 
 def make_handler(jobs):
+    paper_lock = threading.Lock()   # registering an Ask and moving a paper to trash must not cross
+    asking = Counter()
+
     class Handler(BaseHTTPRequestHandler):
         def send(self, code, body, ctype="application/json; charset=utf-8", cache="no-store"):
             data = body if isinstance(body, bytes) else body.encode("utf-8")
@@ -1166,18 +1169,20 @@ def make_handler(jobs):
                 if u.path == "/api/papers/delete":
                     many = isinstance(body.get("papers"), list)
                     pids = [str(p) for p in body["papers"]] if many else [str(body.get("paper", ""))]
-                    there = [p for p in dict.fromkeys(pids) if store.valid_id(p) and (store.pdir(p) / "meta.json").exists()]
-                    live = {j["pid"] for j in jobs.list() if j["status"] in ("queued", "running")}
-                    if not many and not there:
-                        return self.json({"error": "no such paper"}, 404)
-                    if not many and there[0] in live:
-                        return self.json({"error": "busy"}, 409)
-                    deleted = [p for p in there if p not in live]
-                    for pid in deleted:   # (its place in the library goes with it, for an Undo; forgotten once it is moved)
-                        store.trash(pid, library.placement(pid))
-                        library.forget(pid)
-                        PAGES.pop(pid, None)
+                    with paper_lock:
+                        there = [p for p in dict.fromkeys(pids) if store.valid_id(p) and (store.pdir(p) / "meta.json").exists()]
+                        live = {j["pid"] for j in jobs.list() if j["status"] in ("queued", "running")}
+                        live.update(asking)
+                        deleted = [p for p in there if p not in live]
+                        for pid in deleted:   # (its place in the library goes with it, for an Undo; forgotten once it is moved)
+                            store.trash(pid, library.placement(pid))
+                            library.forget(pid)
+                            PAGES.pop(pid, None)
                     if not many:
+                        if not there:
+                            return self.json({"error": "no such paper"}, 404)
+                        if not deleted:
+                            return self.json({"error": "busy"}, 409)
                         return self.json(listed())
                     return self.json({"papers": listed(), "deleted": deleted, "busy": [p for p in there if p in live]})
                 if u.path == "/api/papers/restore":
@@ -1257,8 +1262,10 @@ def make_handler(jobs):
                     return self.json({"ok": True})
                 if u.path == "/api/ask":
                     pid = str(body.get("paper", ""))
-                    if not store.valid_id(pid) or not (store.pdir(pid) / "meta.json").exists():
-                        return self.json({"error": "no such paper"}, 404)
+                    with paper_lock:
+                        if not store.valid_id(pid) or not (store.pdir(pid) / "meta.json").exists():
+                            return self.json({"error": "no such paper"}, 404)
+                        asking[pid] += 1
                     try:
                         spec = models.ask_spec(tools=bool(body.get("tools")))
                         if "skill" in body:
@@ -1268,16 +1275,22 @@ def make_handler(jobs):
                                 raise ValueError("Invalid skill selection")
                             spec = {**spec, "skill": skill}
                         context, limit = models.ask_context()   # (how much of the text: the settings' choice)
-                        return self.json(notes.ask(pid, str(body.get("id", "")), str(body.get("question", "")).strip()[:2000],
-                                                   spec, ui=str(body.get("ui") or ""),
-                                                   req=str(body.get("req") or "")[:40] or None, context=context, limit=limit,
-                                                   guide=bool(body.get("guide"))))
+                        result = notes.ask(pid, str(body.get("id", "")), str(body.get("question", "")).strip()[:2000],
+                                           spec, ui=str(body.get("ui") or ""), req=str(body.get("req") or "")[:40] or None,
+                                           context=context, limit=limit, guide=bool(body.get("guide")))
+                        status = 200
                     except notes.Stopped:
-                        return self.json({"error": "stopped"}, 409)
+                        result, status = {"error": "stopped"}, 409
                     except ValueError as e:
-                        return self.json({"error": str(e)}, 400)
+                        result, status = {"error": str(e)}, 400
                     except Exception as e:  # the model failed: the note keeps its question, the reader can ask again
-                        return self.json({"error": str(e)[:600]}, 502)
+                        result, status = {"error": str(e)[:600]}, 502
+                    finally:
+                        with paper_lock:
+                            asking[pid] -= 1
+                            if not asking[pid]:
+                                del asking[pid]
+                    return self.json(result, status)
                 if u.path == "/api/models/select" and body.get("task") == "ask" and "context" in body:
                     s["ask_context"] = body["context"] if body["context"] in notes.CONTEXTS else "auto"
                     models.save_settings(s)

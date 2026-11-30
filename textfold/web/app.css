@@ -463,6 +463,7 @@ label.st-main { cursor: default; }
 .st-models > label { padding-right: 8px; font: 600 13.5px var(--sans); color: var(--ink); cursor: default; }
 .stp .st-models select { width: 100%; max-width: none; height: 34px; font-size: 13.5px; }
 .st-models .wide { grid-column: span 2; }
+.st-models .span3 { grid-column: span 3; }
 .stp .st-models .st-effort { width: 104px; }
 .stp .st-models .st-testbtn { height: 34px; min-width: 68px; font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .stp .st-models .st-testbtn.ok, .stp .st-models .st-testbtn.ok:hover:not(:disabled) { color: var(--r-result); border-color: color-mix(in srgb, var(--r-result) 45%, var(--line)); }

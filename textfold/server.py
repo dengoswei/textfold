@@ -42,7 +42,8 @@
   GET  /api/langs             the languages a text can be read in: [{code, name}], each by its own name (langs.py)
   POST /api/models/refresh    refresh local model services in the background; GET /api/models reports progress/errors
   POST /api/models/select     {model, effort}: the model generations use; {task: "ask", model, effort}: the one questions
-                              are answered with (none: the same) and its reasoning level (none: the default)
+                              are answered with (none: the same) and its reasoning level (none: the default); {task: "ask",
+                              context: "lean" | "auto" | "full"}: how much of the text a question is asked with
   POST /api/agents/scan       look for agents again (also done at startup)
   POST /api/agents/probe      {command, protocol?}: a custom agent's program, version, the agent it speaks as, its models
   POST /api/agents/save       {key?, name, command, protocol, models: [{id, name?, efforts?}]}  ·  POST /api/agents/remove {key}
@@ -202,6 +203,7 @@ def models_payload():
     return {
         "models": cat, "selected": selected, "selectedName": name(selected),
         "askModel": ask, "askEffort": ask_effort, "askName": name(ask) if ask and ask != selected else "",
+        "askContext": models.ask_context(s)[0],
         "efforts": s.get("efforts") or {}, "bridge": discovery["bridge"],
         "discovery": {k: discovery[k] for k in ("refreshing", "ready", "error")},
         "agents": [{k: a[k] for k in ("runtime", "label", "binary", "path", "version", "runnable", "error")} | {"models": len(a["models"])}
@@ -1125,15 +1127,20 @@ def make_handler(jobs):
                                     or not skill["name"] or not isinstance(skill.get("path", ""), str)):
                                 raise ValueError("Invalid skill selection")
                             spec = {**spec, "skill": skill}
+                        context, limit = models.ask_context()   # (how much of the text: the settings' choice)
                         return self.json(notes.ask(pid, str(body.get("id", "")), str(body.get("question", "")).strip()[:2000],
                                                    spec, ui=str(body.get("ui") or ""),
-                                                   req=str(body.get("req") or "")[:40] or None))
+                                                   req=str(body.get("req") or "")[:40] or None, context=context, limit=limit))
                     except notes.Stopped:
                         return self.json({"error": "stopped"}, 409)
                     except ValueError as e:
                         return self.json({"error": str(e)}, 400)
                     except Exception as e:  # the model failed: the note keeps its question, the reader can ask again
                         return self.json({"error": str(e)[:600]}, 502)
+                if u.path == "/api/models/select" and body.get("task") == "ask" and "context" in body:
+                    s["ask_context"] = body["context"] if body["context"] in notes.CONTEXTS else "auto"
+                    models.save_settings(s)
+                    return self.json(models_payload())
                 if u.path == "/api/models/select" and body.get("task") == "ask":
                     s["ask_model"] = body.get("model") or None
                     s["ask_effort"] = body.get("effort") or None

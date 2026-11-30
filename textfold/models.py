@@ -28,7 +28,7 @@ ANTHROPIC_PRESET = {"id": "anthropic", "name": "Anthropic", "base": "https://api
 
 
 def load_settings():
-    s = {"model": None, "ask_model": None, "ask_effort": None, "efforts": {}, "providers": [], "custom_agents": [], "use_thoughtdag_env": False,
+    s = {"model": None, "ask_model": None, "ask_effort": None, "ask_context": "auto", "ask_full_tokens": None, "efforts": {}, "providers": [], "custom_agents": [], "use_thoughtdag_env": False,
          "pdf_tier": "fast", "pdf_online": True, "engine_path": None, "zotero": {},
          "lang": None}   # the reader's language as the page last told it (the page keeps its own: pf-ui-lang), for other programs
     old_home = next((h for h in OLD_HOMES if (h / "settings.json").exists()), None)
@@ -173,6 +173,17 @@ def ask_spec(s=None, tools=False):
     # tools: an agent on this computer looks it up on the web with its own tools, as the reader asked beside the question
     # (agents.py); a service has none
     return {**spec, "tools": True} if tools and spec.get("kind") == "agent" else spec
+
+
+def ask_context(s=None):
+    """How much of a text a question is asked with, as the settings say (notes.CONTEXTS): "lean" (the fewest tokens: its
+    map and the paragraphs the question needs), "auto" (in full when it is short; ask_full_tokens, a number of tokens of
+    the reader's own, says how short) or "full" (in full whenever the model takes it, up to notes.FULL_MOST or that
+    number, if more); and that number, or None."""
+    s = load_settings() if s is None else s
+    mode = s.get("ask_context") if s.get("ask_context") in ("lean", "auto", "full") else "auto"
+    n = s.get("ask_full_tokens")
+    return mode, (int(n) if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0 else None)
 
 
 def label(model_id, s=None):

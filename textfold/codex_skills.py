@@ -2,8 +2,8 @@
 
 Listing the skills means starting Codex's app-server (seconds), so the list is kept in memory, per Codex: the / menu
 gets it at once, and one older than TTL is still given while a fresh one is looked up behind it (one lookup at a time:
-those that come meanwhile wait for it). A question with a skill checks the pick against that list, and lists again,
-in the connection it already has, only when the pick is not in it (a skill installed since)."""
+those that come meanwhile wait for it). A question with a skill checks that it is still enabled using the connection
+it already has."""
 import contextlib
 import json
 import queue
@@ -201,13 +201,10 @@ def _pick(skills, selected):
 
 def answer(spec, prompt, schema, system, timeout):
     selected = spec["skill"]
-    kept = cached(spec)
-    matches = _pick(kept, selected) if kept is not None else []
     with connection(spec, timeout) as (cwd, request, receive):
-        if len(matches) != 1:   # (not in the list kept, or none kept: listed afresh, in this connection)
-            skills = catalog(request, cwd)
-            _keep(spec, skills)
-            matches = _pick(skills, selected)
+        skills = catalog(request, cwd)
+        _keep(spec, skills)
+        matches = _pick(skills, selected)
         if len(matches) != 1:
             raise ValueError("Skill is unavailable or ambiguous. Choose it again from the / menu.")
         skill = matches[0]

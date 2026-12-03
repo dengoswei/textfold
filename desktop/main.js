@@ -285,9 +285,13 @@ ipcMain.handle('save-file', async (e, name, data) => {
 // that moment: the page can draw no picture of another site's player itself. JPEG bytes, at most 1280 wide; null
 // where there is nothing to take
 ipcMain.handle('capture-rect', async (e, rect) => {
-  const n = (v) => Math.max(0, Math.round(Number(v) || 0));
-  const r = { x: n(rect && rect.x), y: n(rect && rect.y), width: n(rect && rect.width), height: n(rect && rect.height) };
-  if (r.width < 16 || r.height < 16) return null;
+  if (!base || !win || e.sender !== win.webContents || !e.senderFrame || e.senderFrame !== e.sender.mainFrame || originOf(e.senderFrame.url) !== base) return null;
+  if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) return null;
+  const zoom = e.sender.getZoomFactor(), bounds = win.getContentBounds();
+  const x = Math.ceil(rect.x * zoom), y = Math.ceil(rect.y * zoom);
+  const right = Math.floor((rect.x + rect.width) * zoom), bottom = Math.floor((rect.y + rect.height) * zoom);
+  const r = { x, y, width: right - x, height: bottom - y };
+  if (x < 0 || y < 0 || right > bounds.width || bottom > bounds.height || r.width < 16 || r.height < 16) return null;
   let img = await e.sender.capturePage(r);
   if (img.isEmpty()) return null;
   if (img.getSize().width > 1280) img = img.resize({ width: 1280, quality: 'good' });

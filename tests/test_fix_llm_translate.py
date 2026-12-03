@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from textfold import llm, local, store, translate
-from tests.test_translation_gaps import CFG, TEXT, Model
+from test_translation_gaps import CFG, TEXT, Model
 
 
 class Odd(Model):

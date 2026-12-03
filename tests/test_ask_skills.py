@@ -98,13 +98,21 @@ class AskSkills(unittest.TestCase):
                 self.ask(**skill)
         self.assertNotIn("turn/start", self.requests)
 
-    def test_the_list_is_kept_and_a_question_uses_it(self):
+    def test_the_menu_uses_the_cache_and_a_question_revalidates(self):
         codex_skills.list_enabled({})
         codex_skills.list_enabled({})
         self.assertEqual(self.lists, 1)   # (the menu opened again: Codex not started again)
         self.assertEqual(self.ask(name="same", path="/first"), {"answer": "done"})
-        self.assertEqual(self.lists, 1)   # (the pick is in the list kept: not listed again)
+        self.assertEqual(self.lists, 2)
         self.assertEqual(self.requests["turn/start"]["input"][1]["path"], "/first")
+
+    def test_a_skill_disabled_after_the_menu_opened_does_not_start_a_turn(self):
+        codex_skills.list_enabled({})
+        next(row for row in self.rows if row.get("path") == "/first")["enabled"] = False
+        with self.assertRaises(ValueError):
+            self.ask(name="same", path="/first")
+        self.assertNotIn("turn/start", self.requests)
+        self.assertNotIn("/first", [row["path"] for row in codex_skills.list_enabled({})])
 
     def test_a_skill_installed_since_is_found_by_listing_again(self):
         codex_skills.list_enabled({})
@@ -178,14 +186,15 @@ class AppServer(unittest.TestCase):
         args, _ = self.sent()
         self.assertEqual(args, [*agents.CODEX_LEAN, "app-server"])   # (lean, as every other start of Codex)
 
-    def test_a_kept_list_spares_the_question_a_second_listing(self):
+    def test_a_question_revalidates_in_its_own_connection(self):
         cmd = [sys.executable, str(self.tmp / "server.py"), "ok", str(self.log)]
         with patch.object(agents, "path_of", lambda r: "/codex"), patch.object(agents, "argv", lambda p: cmd), \
              patch.object(agents, "child_env", lambda: dict(os.environ)):
             self.assertEqual([x["name"] for x in codex_skills.list_enabled({"runtime": "codex"})], ["s"])
         self.assertEqual(self.ask("ok"), {"answer": "done"})
-        rows = [json.loads(x) for x in self.log.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual([r.get("method") for r in rows if isinstance(r, dict) and r.get("method") == "skills/list"], ["skills/list"])
+        _, rows = self.sent()
+        self.assertEqual([r["method"] for r in rows if r.get("method") in {"skills/list", "turn/start"}],
+                         ["skills/list", "skills/list", "turn/start"])
 
     def test_off_is_none_and_low_where_none_is_refused(self):
         self.assertEqual(self.ask("refuse", "off"), {"answer": "done"})

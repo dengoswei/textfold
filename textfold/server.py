@@ -84,8 +84,8 @@
                               (tools: an agent on this computer looks it up on the web with its own tools: agents.py)
   POST /api/ask/stop          {req}: that question stopped: its answer, when it comes, is not stored
                               (/api/ask with guide: the reader led to the answer a step at a time, notes.GUIDE)
-  POST /api/frame/<id>        {note, data: a JPEG or PNG in base64}: a frame of a video, for the note on that moment
-                              (video.js; kept as frames/<note>.jpg, its anchor's "frame"); GET /p/<id>/frames/<file> gives it
+  POST /api/notes/<id>       can include a frame (a JPEG or PNG in base64) when saving a video moment;
+                              GET /p/<id>/frames/<file> gives the frame while a saved note references it
   GET  /api/learn/<id>        the reader's cards and explanations on a document (learn.py): {cards, explains, due}
   POST /api/learn/<id>        {op: "grade", g: 1-4, id | kind, target, note?, lang, front?, back?}: a card graded (made if
                               new), its next review scheduled; {op: "add", kind, target | note, lang}; {op: "delete", id};
@@ -780,10 +780,14 @@ def make_handler(jobs):
                     return self.send(200, page, "text/html; charset=utf-8")
                 m = re.fullmatch(r"/p/([\w.-]+)/(frames/n-[a-z0-9]{1,24}\.(?:jpg|png))", u.path)   # a note's frame of a video
                 if m and store.valid_id(m.group(1)):
-                    f = notes.frame_path(m.group(1), m.group(2))
+                    f = notes.note_frame(m.group(1), m.group(2))
                     if not f:
                         return self.json({"error": "not found"}, 404)
-                    return self.send(200, f.read_bytes(), "image/png" if f.suffix == ".png" else "image/jpeg", cache="max-age=86400")
+                    try:
+                        picture = f.read_bytes()
+                    except FileNotFoundError:
+                        return self.json({"error": "not found"}, 404)
+                    return self.send(200, picture, "image/png" if f.suffix == ".png" else "image/jpeg")
                 m = re.fullmatch(r"/p/([\w.-]+)/img/([\w.-]+)", u.path)   # a paper's picture (a drawing stays inside its page)
                 if m and store.valid_id(m.group(1)):
                     f = store.pdir(m.group(1)) / "img" / m.group(2)
@@ -1125,13 +1129,6 @@ def make_handler(jobs):
                         return self.json({"error": "no-pdf"}, 502)
                     PAGES.pop(m.group(1), None)
                     return self.json({"cut": n})
-                m = re.fullmatch(r"/api/frame/([\w.-]+)", u.path)   # a frame of a video, for a note on its moment (video.js)
-                if m and store.valid_id(m.group(1)) and (store.pdir(m.group(1)) / "meta.json").exists():
-                    try:
-                        data = base64.b64decode(str(body.get("data") or "").split(",")[-1], validate=True)
-                        return self.json({"frame": notes.save_frame(m.group(1), str(body.get("note") or ""), data)})
-                    except (ValueError, TypeError) as e:
-                        return self.json({"error": str(e) or "bad frame"}, 400)
                 if u.path == "/api/learn/explain":
                     pid = str(body.get("paper", ""))
                     if not store.valid_id(pid) or not (store.pdir(pid) / "meta.json").exists():
@@ -1171,7 +1168,11 @@ def make_handler(jobs):
                     try:
                         if body.get("op") == "delete":
                             return self.json(notes.delete(m.group(1), str(body.get("id", ""))))
-                        return self.json(notes.put(m.group(1), body.get("note")))
+                        frame = body.get("frame")
+                        if frame is not None and not isinstance(frame, str):
+                            raise ValueError("bad frame")
+                        return self.json(notes.put(m.group(1), body.get("note"),
+                                                   base64.b64decode(frame, validate=True) if frame is not None else None))
                     except ValueError as e:
                         return self.json({"error": str(e)}, 400)
                 if u.path == "/api/bridge/start":

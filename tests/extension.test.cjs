@@ -237,3 +237,26 @@ test("a video's spoken language: its automatic captions', else its audio track's
   assert.deepEqual(plain(self.tfInline(page, 'ytInitialPlayerResponse')), { videoDetails: { videoId: 'x', title: 'a } and a " quote {' }, n: [1, { m: 2 }] });
   assert.equal(self.tfInline('nothing here', 'ytInitialPlayerResponse'), null);
 });
+
+test('the desktop YouTube reader requests transcript variables without parsing article HTML', async () => {
+  const url = 'https://www.youtube.com/watch?v=AbC_dEf-123';
+  const transcript = '### Introduction\n**0:00** · Welcome to the talk.';
+  let cloned = false;
+  const player = { videoDetails: { videoId: 'AbC_dEf-123' }, captions: {
+    playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: 'en', kind: 'asr' }] },
+  } };
+  const document = {
+    querySelectorAll: () => [{ textContent: `var ytInitialPlayerResponse = ${JSON.stringify(player)};` }],
+    cloneNode() { cloned = true; throw new Error('Trusted HTML required'); },
+  };
+  const self = { Defuddle: class {
+    constructor(doc, options) { assert.equal(doc, document); assert.equal(options.language, 'en'); }
+    async fetchAsyncVariables() { return this.getExtractorVariables({ transcript, title: 'Talk', language: 'en-US' }); }
+  } };
+  vm.runInContext(fs.readFileSync(path.join(dir, 'reader.js'), 'utf8'), vm.createContext({ self, console, document, URL }));
+  const result = await self.tfYouTube(url, true);
+  assert.equal(cloned, false);
+  assert.equal(result.text, transcript);
+  assert.equal(result.language, 'en-US');
+  assert.deepEqual(plain(result.errors), []);
+});

@@ -200,7 +200,7 @@
       return mine(self.tfInline(await r.text(), 'ytInitialPlayerResponse'));
     } catch { return null; }
   }
-  self.tfYouTube = async (url) => {
+  self.tfYouTube = async (url, transcriptOnly = false) => {
     const out = { errors: [] };
     let spoken = null, tracks = [];
     try {
@@ -212,18 +212,27 @@
     out.spoken = spoken || '';
     out.tracks = tracks;
     const options = { url, ...(spoken ? { language: spoken } : {}) };
+    const base = (code) => (code || '').toLowerCase().split(/[-_]/)[0];
+    const inSpokenLanguage = (code) => !spoken || base(code) === base(spoken);
+    // Electron's cloned document is still subject to the page's Trusted Types policy. Its reader only needs the
+    // transcript variables, which Defuddle returns directly without applying the article HTML pipeline.
+    if (!transcriptOnly) {
+      try {
+        const r = await new self.Defuddle(document.cloneNode(true), options).parseAsync();
+        const v = r.variables || {};
+        if (/class="[^"]*transcript-segment/.test(r.content || '') && inSpokenLanguage(r.language)) {
+          Object.assign(out, { html: r.content, title: r.title || v.title || '', author: r.author || v.author || '', published: r.published || v.published || '',
+            language: r.language || '', description: (r.description || v.description || '') });
+          return out;
+        }
+      } catch (e) { out.errors.push(`copy: ${e && e.message}`); }
+    }
     try {
-      const r = await new self.Defuddle(document.cloneNode(true), options).parseAsync();
-      const v = r.variables || {};
-      if (/class="[^"]*transcript-segment/.test(r.content || '')) {
-        Object.assign(out, { html: r.content, title: r.title || v.title || '', author: r.author || v.author || '', published: r.published || v.published || '',
-          language: v.language || '', description: (r.description || v.description || '') });
-        return out;
-      }
-    } catch (e) { out.errors.push(`copy: ${e && e.message}`); }
-    try {
-      const v = await new self.Defuddle(document, options).fetchAsyncVariables();
-      if (v && v.transcript) {
+      const reader = new self.Defuddle(document, options);
+      // Defuddle normally omits fields such as language because parseAsync returns them as top-level metadata.
+      reader.getExtractorVariables = (variables) => variables;
+      const v = await reader.fetchAsyncVariables();
+      if (v && v.transcript && inSpokenLanguage(v.language)) {
         Object.assign(out, { text: v.transcript, title: v.title || document.title.replace(/ - YouTube$/, ''), author: v.author || '',
           published: v.published || '', language: v.language || '', description: v.description || '' });
       } else out.errors.push('no-transcript');

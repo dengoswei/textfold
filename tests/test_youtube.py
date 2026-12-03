@@ -123,14 +123,13 @@ class Capture(unittest.TestCase):
         self.assertFalse(capture.receive(dict(SNAP, read={"youtube": dict(YT, language="en", spoken="en")}))["new"])
 
     def test_a_link_pasted_goes_to_the_browser(self):
-        with self.assertRaisesRegex(ValueError, "youtube-browser"):
+        with mock.patch.object(youtube, "ytdlp", return_value=None), self.assertRaisesRegex(ValueError, "youtube-browser"):
             store.resolve("https://youtu.be/AbC_dEf-123")
         capture.receive(SNAP)
         self.assertEqual(store.resolve("https://youtu.be/AbC_dEf-123"), youtube.pid_of("AbC_dEf-123"))   # (once it is there)
 
 
-# a yt-dlp of its own: -J gives a video's details (a Chinese translation among the automatic captions, the talk spoken
-# in English, two chapters), the captions asked for are written where -o says, as json3
+# A yt-dlp of its own: -J gives a video's details, including dubbed audio and English spoken as en-US.
 FAKE_YTDLP = r"""#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
@@ -138,10 +137,11 @@ with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps(args) + "\n")
 if "-J" in args:
     print(json.dumps({"id": "AbC_dEf-123", "title": "How rivers bend", "channel": "Earth Lab", "upload_date": "20250304",
-        "description": "A talk.", "language": None,
+        "description": "A talk.", "language": "en-US",
         "chapters": [{"start_time": 0, "title": "Introduction"}, {"start_time": 60, "title": "Meanders"}],
         "subtitles": {"live_chat": [{"ext": "json"}]},
-        "automatic_captions": {"zh-Hans": [{"ext": "json3"}], "en-orig": [{"ext": "json3"}], "en": [{"ext": "json3"}]}}))
+        "automatic_captions": {"ar-orig": [{"ext": "json3"}], "zh-Hans": [{"ext": "json3"}],
+                               "en-orig": [{"ext": "json3"}], "en": [{"ext": "json3"}]}}))
     sys.exit(0)
 out = args[args.index("-o") + 1].replace("%(ext)s", args[args.index("--sub-langs") + 1] + ".json3")
 events = [{"tStartMs": 1000 * t, "dDurationMs": 4000, "segs": [{"utf8": w}]} for t, w in
@@ -176,11 +176,11 @@ class Pasted(unittest.TestCase):
         youtube.fetch(pid)
         calls = [json.loads(x) for x in self.log.read_text().splitlines()]
         sub = calls[1]
-        self.assertEqual((sub[sub.index("--sub-langs") + 1], "--write-auto-subs" in sub), ("en-orig", True))   # (not zh-Hans)
+        self.assertEqual((sub[sub.index("--sub-langs") + 1], "--write-auto-subs" in sub), ("en-orig", True))
         meta = json.loads((store.pdir(pid) / "meta.json").read_text())
         self.assertEqual((meta["title"], meta["authors"], meta["date"], meta["source"]["via"]), ("How rivers bend", ["Earth Lab"], "2025-03-04", "yt-dlp"))
         video = json.loads((store.pdir(pid) / "video.json").read_text())
-        self.assertEqual((video["language"], video["spoken"]), ("en", "en"))
+        self.assertEqual((video["language"], video["spoken"]), ("en", "en-US"))
         self.assertEqual([p["start"] for p in video["paragraphs"]], [0.0, 25.0, 61.0])   # (a sentence's end after 20 s; a chapter)
         self.assertEqual(video["paragraphs"][0]["text"], "rivers carry water to the sea and they carve the land.")
         doc = store.parsed(pid)
@@ -193,6 +193,11 @@ class Pasted(unittest.TestCase):
         self.assertEqual(youtube.track_of(both), ("en-GB", "subs", "en"))
         self.assertEqual(youtube.track_of({"automatic_captions": {"fr-orig": [{}], "en": [{}]}}), ("fr-orig", "auto", "fr"))
         self.assertIsNone(youtube.track_of({"automatic_captions": {"en": [{}], "de": [{}]}}))   # (which was spoken: not said)
+
+    def test_other_original_tracks_do_not_stand_in_for_the_spoken_language(self):
+        auto = {"ar-orig": [{}], "de-orig": [{}]}
+        self.assertIsNone(youtube.track_of({"language": "en-US", "automatic_captions": auto}))
+        self.assertIsNone(youtube.track_of({"automatic_captions": auto}))
 
     def test_webvtt_s_rolling_lines_said_once(self):
         f = self.tmp / "v.en.vtt"

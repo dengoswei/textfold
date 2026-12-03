@@ -299,9 +299,8 @@ ipcMain.handle('capture-rect', async (e, rect) => {
 });
 // A YouTube link pasted in the app (textfold/web/app.js; textfold/youtube.py): the video's page, opened in a window of
 // the app's own that is never shown (its sound off), read by the extractor TextFold's browser button runs
-// (extension/reader.js tfYouTube, with Defuddle), in a world of its own beside the page's, as an extension's script runs:
-// it reads the page and asks YouTube's player for the captions as the page would, and YouTube's own rules for its
-// page's scripts (Trusted Types) do not bind it. The window keeps its own session (persist:textfold-video), so a consent
+// (extension/reader.js tfYouTube, with Defuddle), in an isolated world. It reads the transcript variables directly,
+// without assigning article markup in the YouTube page. The window keeps its own session (persist:textfold-video), so a consent
 // given or a sign-in made there once (video:signin) holds. {youtube: the reading} or {error}.
 const VIDEO_URL = /^https:\/\/(?:(?:www|m)\.youtube\.com\/(?:watch\?|shorts\/|live\/)|youtu\.be\/)/;
 const VIDEO_SESSION = 'persist:textfold-video';
@@ -319,9 +318,12 @@ ipcMain.handle('video:read', async (_e, url) => {
     await within(win.loadURL(url), 30000, 'youtube-timeout');
     const at = new URL(win.webContents.getURL());
     if (/^consent\.|^accounts\./.test(at.hostname)) return { error: 'youtube-consent' };
+    // YouTube can require a sign-in on the watch page itself, without redirecting to an account page.
+    const needsLogin = await win.webContents.executeJavaScript('window.ytInitialPlayerResponse?.playabilityStatus?.status === "LOGIN_REQUIRED"');
+    if (needsLogin) return { error: 'youtube-consent' };
     const world = 1007;   // (any number of TextFold's own: the page's world is 0)
     await win.webContents.executeJavaScriptInIsolatedWorld(world, code.map((c, k) => ({ code: c, url: `textfold://reader/${k}` })));
-    const youtube = await within(win.webContents.executeJavaScriptInIsolatedWorld(world, [{ code: `self.tfYouTube(${JSON.stringify(win.webContents.getURL())})` }]),
+    const youtube = await within(win.webContents.executeJavaScriptInIsolatedWorld(world, [{ code: `self.tfYouTube(${JSON.stringify(win.webContents.getURL())}, true)` }]),
       60000, 'youtube-timeout');
     return { youtube, url: win.webContents.getURL() };
   } catch (err) {

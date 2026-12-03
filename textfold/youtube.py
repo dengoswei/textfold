@@ -239,19 +239,28 @@ def register(url):
 
 def track_of(info):
     """The caption track to read, from yt-dlp's details: (its key, "subs" or "auto", the spoken language), or None.
-    The spoken language: yt-dlp's "language", else the one of the automatic track made from its sound (<lang>-orig)."""
+    Prefer yt-dlp's spoken language. A video can have a -orig track for each dubbed audio language."""
     subs = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat" and v}
     auto = {k: v for k, v in (info.get("automatic_captions") or {}).items() if v}
-    orig = next((k[:-5] for k in auto if k.endswith("-orig")), None)
-    spoken = info.get("language") or orig or (next(iter(subs)) if len(subs) == 1 else None)
+    originals = [k for k in auto if k.endswith("-orig")]
+    spoken = info.get("language")
+    if not spoken and len(originals) == 1:
+        spoken = originals[0][:-5]
+    if not spoken and not originals and len(subs) == 1:
+        spoken = next(iter(subs))
     if not spoken:
         return None
     for key in subs:   # the creator's own, in the spoken language (en, en-US, en-GB)
         if base(key) == base(spoken):
             return key, "subs", spoken
-    for key in (f"{spoken}-orig", f"{orig}-orig" if orig else None, spoken):
-        if key and key in auto:
+    exact = f"{spoken}-orig"
+    if exact in auto:
+        return exact, "auto", spoken
+    for key in originals:
+        if base(key[:-5]) == base(spoken):
             return key, "auto", spoken
+    if spoken in auto:
+        return spoken, "auto", spoken
     return None
 
 

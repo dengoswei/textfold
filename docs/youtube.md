@@ -52,10 +52,10 @@ picks less well; the creator's own captions read like a text. (Restoring punctua
 - **Ask about this moment** (key **A**): the video pauses, and a question opens on the paragraph being said. It is asked
   with what was said from a minute and a half before to half a minute after, each paragraph with its time, so "what does
   he mean here?" and "what is she doing now?" mean that moment. In the TextFold app the frame on screen is taken too
-  (before the player's pause screen covers it), kept with the note, and given to the model: Claude Code (it opens it with
-  its Read tool), Codex (`-i`), the Claude API and OpenAI-compatible APIs (as an image; a model that takes none is asked
-  again without it). Pi, CodeBuddy and Antigravity answer from what was said. Under the answer: whether the model looked
-  at the frame. Its citations carry their times, and a click there takes the video to that moment too.
+  (before the player's pause screen covers it), kept when the note is saved, and sent as an image to Claude Code,
+  Codex, the Claude API and OpenAI-compatible APIs. A model that declines the image is asked again with the transcript.
+  Pi, CodeBuddy and Antigravity answer from what was said. The answer shows whether the model received the frame.
+  Its citations carry their times, and a click there takes the video to that moment too.
 - **Note** (key **N**): a note at this moment, with its frame.
 - **Your moments**, under the player: every question and note made on a moment, by time, with its frame; a click goes
   back there.

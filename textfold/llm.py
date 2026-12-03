@@ -167,7 +167,7 @@ def _profile(spec, prompt, schema, system, secs, cached, rec, err):
 
 
 def sees(model):
-    """Whether a model is sent pictures (images, below): Claude Code (it opens them with its Read tool), Codex (-i),
+    """Whether a model is sent pictures (images, below): Claude Code (streaming input), Codex (-i),
     the Claude API and OpenAI-compatible APIs (as image parts; a model of these that takes none is asked again without
     them). Pi, CodeBuddy, Antigravity and the others answer from the words alone."""
     spec = spec_of(model)
@@ -224,32 +224,27 @@ def _call(prompt, schema, model, cache_dir: Path, force=False, timeout=900, syst
         f.unlink(missing_ok=True)   # (not a reply: asked for again, where before it was asked for on every generation)
     if os.environ.get("TEXTFOLD_NO_MODELS"):   # (agents.scan): a reply kept is read, none is asked for, whatever model is named
         raise RuntimeError("No model is available: TEXTFOLD_NO_MODELS is set")
-    note, saw = None, bool(images)
-    try:
-        out, cost = _once(prompt, schema, spec, timeout, system, *((images,) if images else ()))
-    except Stopped:
-        raise
-    except Exception as e:
-        if images and level_refused(e):   # a model that takes no pictures: without them
-            note, saw = f"pictures dropped: {str(e)[:200]}", False
-            out, cost = _once(prompt, schema, spec, timeout, system)
-            rec = {"out": out, "cost": cost, "models": [spec["id"]] + ([effort] if effort else []), "note": note, "saw": False}
-            half = f.with_name(f"{f.name}.{os.getpid()}-{threading.get_ident()}.tmp")
-            half.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
-            os.replace(half, f)
-            return {**rec, "file": str(f)}, False
-        # A reasoning level is a request, never a condition: where it was refused (a flag or field an API no longer
-        # takes, a level a model does not have), the call is made once more the model's own way. A timeout, a rate
-        # limit or a key refused would only fail again, at twice the cost.
-        if not effort or not level_refused(e):
+    active, attached, notes = spec, images, []
+    while True:
+        try:
+            out, cost = _once(prompt, schema, active, timeout, system, *((attached,) if attached else ()))
+            break
+        except Stopped:
             raise
-        note = f"reasoning level {effort} dropped: {str(e)[:200]}"
-        out, cost = _once(prompt, schema, {**spec, "effort": None}, timeout, system, *((images,) if images else ()))
+        except Exception as e:
+            if attached and image_refused(e):
+                notes.append(f"pictures dropped: {str(e)[:200]}")
+                attached = []
+            elif active.get("effort") and level_refused(e):
+                notes.append(f"reasoning level {effort} dropped: {str(e)[:200]}")
+                active = {**active, "effort": None}
+            else:
+                raise
     rec = {"out": out, "cost": cost, "models": [spec["id"]] + ([effort] if effort else [])}
-    if note:
-        rec["note"] = note
+    if notes:
+        rec["note"] = "; ".join(notes)
     if images:
-        rec["saw"] = saw
+        rec["saw"] = bool(attached)
     # written beside it and moved onto its name: a process that dies here leaves a .tmp, never half a reply to read back
     # (a name of its own per writer: two threads making the same call at once each move their own reply, where one
     # .tmp shared between them was moved by the first and missing for the second)
@@ -298,6 +293,12 @@ def level_refused(e):
     return not _NOT_LEVEL.search(said) and bool(_LEVEL.search(said))
 
 
+def image_refused(e):
+    said = str(e)
+    return (level_refused(e) and bool(re.search(r"\bimages?\b|image_url|\bvision\b|multimodal", said, re.I))
+            and not re.search(r"\breasoning[_ ]effort\b|\bthinking[_ ](?:type|budget)\b", said, re.I))
+
+
 def _once(prompt, schema, spec, timeout, system, images=()):
     effort, tools = spec.get("effort"), bool(spec.get("tools"))   # (tools: the agent's own web tools, agents.py)
     if spec["kind"] == "agent":
@@ -344,22 +345,24 @@ _SIGN_IN = re.compile(r"/login|log(ged)?.?in\b|sign(ed)?.?in|authenticat|unautho
 
 
 def _claude(prompt, schema, model, effort, timeout, system=SYSTEM, tools=False, cmd=None, images=()):
-    """(cmd: the command that starts it, a custom agent's; else the Claude Code found here. images: put in its scratch
-    folder, which it may read and nothing more, and named in the prompt for it to open)"""
+    """(cmd: the command that starts it, a custom agent's; else the Claude Code found here)"""
     if cmd is None:
         path = agents.path_of("claude-code")
         if not path:
             raise RuntimeError("Claude Code was not found on this computer")
         cmd = agents.argv(path)
-    if tools:   # the web alone (agents.py), allowed without asking, no MCP server; its own system prompt with ours after it
-        web = "WebSearch,WebFetch" + (",Read" if images else "")
-        cmd = [*cmd, "-p", "--model", model, "--tools", web, "--allowedTools", web,
-               "--strict-mcp-config", "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(schema),
-               "--append-system-prompt", system]
+    web = "WebSearch,WebFetch"
+    cmd = [*cmd, "-p", "--model", model, "--tools", web if tools else "",
+           *(["--allowedTools", web] if tools else []), "--strict-mcp-config", "--no-session-persistence",
+           "--json-schema", json.dumps(schema), "--append-system-prompt" if tools else "--system-prompt", system]
+    if images:
+        cmd += ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        content = [{"type": "text", "text": prompt}]
+        content.extend({"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}}
+                       for kind, data in image_parts(images))
+        prompt = json.dumps({"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}) + "\n"
     else:
-        cmd = [*cmd, "-p", "--model", model, "--tools", "Read" if images else "", *(["--allowedTools", "Read"] if images else []),
-               "--strict-mcp-config", "--no-session-persistence",
-               "--output-format", "json", "--json-schema", json.dumps(schema), "--system-prompt", system]
+        cmd += ["--output-format", "json"]
     env = agents.child_env()
     if effort == "off":   # Claude Code has no such level: no thinking is a thinking budget of nothing
         env = {**env, "MAX_THINKING_TOKENS": "0"}
@@ -369,14 +372,6 @@ def _claude(prompt, schema, model, effort, timeout, system=SYSTEM, tools=False, 
     # and a default effort meant for coding); a scratch folder has no project ones. Where Claude Code needs the user
     # settings to sign in, the call is made again with them.
     with agents.scratch() as tmp:   # (looking it up on the web: with the user's own settings at once)
-        if images:
-            names = []
-            for k, x in enumerate(images):
-                name = f"picture-{k + 1}{Path(x).suffix or '.jpg'}"
-                (Path(tmp) / name).write_bytes(Path(x).read_bytes())
-                names.append(name)
-            prompt = (f"Open the picture{'s' if len(names) > 1 else ''} {', '.join(names)} in the current folder with your Read "
-                      "tool before you answer: the question is about what it shows.\n\n" + prompt)
         r = agents.run(cmd + ([] if tools else ["--setting-sources", "project,local"]), input=prompt, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=tmp)
         if r.returncode and not tools and _SIGN_IN.search(f"{r.stderr}\n{r.stdout}"):   # (any other failure would fail again)
@@ -384,7 +379,7 @@ def _claude(prompt, schema, model, effort, timeout, system=SYSTEM, tools=False, 
                            timeout=timeout, env=env, cwd=tmp)
     if r.returncode:
         raise RuntimeError(f"claude -p exited {r.returncode}: {(r.stderr or r.stdout)[-1500:]}")
-    d = agents.result_of(json.loads(r.stdout))
+    d = agents.result_of([json.loads(line) for line in r.stdout.splitlines() if line.strip()] if images else json.loads(r.stdout))
     if d is None:
         raise RuntimeError(f"claude -p: no result in its output: {r.stdout[-800:]}")
     if d.get("is_error"):

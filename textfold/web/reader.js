@@ -2277,12 +2277,14 @@
     openFromHash();
   }
   function saveNote(n) {   // shown at once; written in the background (the promise, for whoever must wait for it)
+    const { frameData, ...saved } = n;
+    n = saved;
     const before = notes.find((x) => x.id === n.id);
     notes = notes.filter((x) => x.id !== n.id).concat([n]);
     indexNotes();
     notesChanged([keyOf(n.anchor), ...(before ? [keyOf(before.anchor)] : [])]);
     if (!D.app) { store.set(NOTES_KEY, JSON.stringify(notes)); return Promise.resolve(); }
-    return post(`/api/notes/${D.meta.id}`, { op: 'put', note: n });
+    return post(`/api/notes/${D.meta.id}`, { op: 'put', note: n, ...(frameData ? { frame: frameData } : {}) });
   }
   function deleteNote(n) {
     notes = notes.filter((x) => x.id !== n.id);
@@ -2601,8 +2603,9 @@
     }
     const q = passage(a), at = a.shown ? lineAt(a) + (lineGone(a) ? ` · ${t.n_line_changed}` : '') : ask ? askedAt(a) : '';
     // a note on a moment of a video: when (a click plays from there: video.js), and its frame
+    const frameSrc = n.frameData ? `data:image/jpeg;base64,${n.frameData}` : a.frame ? `/p/${encodeURIComponent(D.meta.id)}/${a.frame}` : '';
     const moment = typeof a.at === 'number' ? `<button type="button" class="np-moment" data-t="${a.at}" title="${esc(t.vd_play_from.replace('{t}', clockOf(a.at)))}">▶ ${esc(clockOf(a.at))}</button>` +
-      (a.frame ? `<img class="np-frame" alt="" src="/p/${encodeURIComponent(D.meta.id)}/${esc(a.frame)}">` : '') : '';
+      (frameSrc ? `<img class="np-frame" alt="" src="${esc(frameSrc)}">` : '') : '';
     npop.innerHTML = `<div class="np-quote${a.shown ? ` ai l${a.level}` : ''}${ask ? ` tn-${toneOf(n)}` : toneCls(n)}">${moment}<span class="np-where">${esc(whereA(a))}</span> ${texLite(clipTex(q, 160))}` +
       `${at ? `<span class="np-at">${esc(at)}</span>` : ''}</div>${body}` +
       (draft ? '' : `<div class="np-acts">${!ask && !whole(a) ? `${swatches('shade', toneOf(n), shadeOf(n))}<button type="button" data-act="ask">${esc(t.n_ask)}</button>` : ''}` +
@@ -2632,7 +2635,7 @@
     if (!popNote) return;
     clearTimeout(saveTimer);   // (a save on its way, even of words typed and taken back, goes now or not at all)
     const field = npop.querySelector('.np-text');
-    if (!discard && field && !popDraft && field.value !== (popNote.text || '')) saveNote({ ...popNote, text: field.value });
+    if (!discard && field && (!popDraft || field.value.trim()) && field.value !== (popNote.text || '')) saveNote({ ...popNote, text: field.value });
     popNote = null;
     if (npop.contains(document.activeElement)) document.activeElement.blur();   // the keys go back to the page
     npop.hidden = true;
@@ -2641,7 +2644,11 @@
     if (!e.target.matches('.np-text') || !popNote) return;
     clearTimeout(saveTimer);
     const n = popNote, v = e.target.value;
-    saveTimer = setTimeout(() => { if (popNote === n) popNote = { ...n, text: v }; saveNote({ ...n, text: v }); }, 700);
+    saveTimer = setTimeout(() => {
+      if (popDraft && !v.trim()) return;
+      if (popNote === n) { popNote = { ...n, text: v }; popDraft = false; }
+      saveNote({ ...n, text: v });
+    }, 700);
   });
   npop.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.preventDefault(); closeNote(); return; }
@@ -2740,9 +2747,10 @@
     const done = turnsOf(n).filter((x) => x.a), qlang = (turnsOf(n).find((x) => x.lang) || {}).lang || lang;
     const note = { ...n, kind: 'ask', thread: [...done, { q, a: '', pending: true, lang: qlang, ...(askGuide ? { guide: true } : {}) }] };
     delete note.ask;
-    const mine = { req: noteId(), ctl: new AbortController(), q, before: notes.find((x) => x.id === n.id) || null };
+    const mine = { req: noteId(), ctl: new AbortController(), q, frameData: n.frameData, before: notes.find((x) => x.id === n.id) || null };
     asking.set(n.id, mine);
     try { await saveNote(note); } catch { /* shown already; the answer below will report it */ }
+    delete note.frameData;
     if (popNote && popNote.id === n.id) openNote(note);
     if (chatNote && chatNote.id === n.id) openChat(note);
     let answered;
@@ -2770,7 +2778,9 @@
     // the conversation as it was before the question; a first question, stopped, leaves no note (only the field again)
     const was = a.before && turnsOf(a.before).filter((x) => x.a).length ? { ...a.before, thread: turnsOf(a.before).filter((x) => x.a) } : null;
     if (was) { delete was.ask; saveNote(was); } else deleteNote(n);
-    const fresh = was || { id: noteId(), kind: 'ask', anchor: n.anchor, text: '', thread: [] };
+    const id = noteId();
+    const fresh = was || { id, kind: 'ask', anchor: { ...n.anchor, ...(a.frameData ? { frame: `frames/${id}.jpg` } : {}) },
+      text: '', thread: [], ...(a.frameData ? { frameData: a.frameData } : {}) };
     if (whole(n.anchor)) { chatNote = was; openChat(was, back); } else openNote(fresh, !was, back);
   }
   // a turn out of its conversation (not while a question is under way there): the note without it, or none

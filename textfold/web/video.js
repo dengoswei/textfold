@@ -180,21 +180,19 @@
       if (!uid) return;
       const id = S.noteId(), data = await snap();
       command('pauseVideo');
-      let shot = null;
-      if (data) {
-        try { shot = (await S.post(`/api/frame/${encodeURIComponent(PID)}`, { note: id, data })).frame; } catch { /* asked without it */ }
-      }
       const unit = D.units[uid], sec = (D.chunks.find((c) => c.units.includes(uid)) || {}).id || null;
       const anchor = { unit: uid, section: (unit && unit.chunk) || sec, lang: S.lang, level: S.level, tokens: null, sents: null,
-        quote: { exact: '' }, at: Math.round(t * 10) / 10, ...(shot ? { frame: shot } : {}) };
+        quote: { exact: '' }, at: Math.round(t * 10) / 10, ...(data ? { frame: `frames/${id}.jpg` } : {}) };
       place(t, true);
-      S.openNote(kind === 'ask' ? { id, kind: 'ask', anchor, text: '', thread: [] } : { id, kind: 'highlight', anchor, text: '' }, true);
+      const draft = { id, kind: kind === 'ask' ? 'ask' : 'highlight', anchor, text: '', ...(data ? { frameData: data } : {}) };
+      if (kind === 'ask') draft.thread = [];
+      S.openNote(draft, true);
       const field = document.querySelector('.npop .np-input, .npop .np-text');
       if (field && kind === 'ask') field.placeholder = T().vd_ask_ph;
     } finally { busy = false; }
   }
   addEventListener('keydown', (e) => {
-    if (pane.hidden || e.metaKey || e.ctrlKey || e.altKey || (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]'))) return;
+    if (!APP || pane.hidden || e.metaKey || e.ctrlKey || e.altKey || (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]'))) return;
     if (e.key === 'a' || e.key === 'A') { e.preventDefault(); here('ask'); }
     else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); here('note'); }
   });

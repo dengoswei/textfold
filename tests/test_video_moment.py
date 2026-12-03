@@ -1,11 +1,12 @@
 """Asking about a moment of a video (notes.py, llm.py, video.js): the question carries what was said around that moment,
 paragraph by paragraph with when each begins, and the frame of the video then, for a model that sees pictures. A frame
-is kept with its note. Pictures go to Claude Code (in its scratch folder, read with its Read tool), Codex (-i), and the
+is kept with its note. Pictures go to Claude Code (streaming input), Codex (-i), and the
 APIs (as image parts); a model that takes none is asked again without them.
 
 Run from the repo root:
     python3 -m unittest discover tests
 """
+import io
 import json
 import subprocess
 import tempfile
@@ -43,17 +44,17 @@ class Moment(unittest.TestCase):
         self.times = json.loads((store.pdir(self.pid) / "video.json").read_text())["times"]
         self.at = {t: uid for uid, t in self.times.items()}
 
-    def note(self, at=185.0, frame=None):
+    def note(self, at=185.0, frame=None, data=None):
         a = {"unit": self.at[180.0], "section": self.doc["units"][self.at[180.0]]["chunk"], "lang": "en", "level": 4,
              "tokens": None, "sents": None, "quote": {"exact": ""}, "at": at, **({"frame": frame} if frame else {})}
         n = {"id": "n-moment1", "kind": "ask", "text": "", "thread": [], "anchor": a}
-        notes.put(self.pid, n)
+        notes.put(self.pid, n, frame=data)
         return n
 
     def test_the_question_says_what_was_said_around_the_moment(self):
         text, nums = notes.prompt(self.doc, self.note(), "What is he doing now?", "en", moment={"times": self.times, "frame": True})
         self.assertIn("They paused the video at 3:05", text)
-        self.assertIn("A frame of the video at that moment is given", text)
+        self.assertIn("If an image is attached", text)
         for k in (2, 3):   # (from a minute and a half before it to half a minute after)
             self.assertIn(f"({k}:00) {LINES[k]}", text)
         after = text.split("They paused")[1]
@@ -65,9 +66,7 @@ class Moment(unittest.TestCase):
         self.assertNotIn("paused the video", plain_text)
 
     def test_asked_with_its_frame_for_a_model_that_sees(self):
-        f = notes.save_frame(self.pid, "n-moment1", JPEG)
-        self.assertEqual(f, "frames/n-moment1.jpg")
-        self.note(frame=f)
+        self.assertEqual(self.note(data=JPEG)["anchor"]["frame"], "frames/n-moment1.jpg")
         seen = {}
 
         def call(prompt, schema, spec, cache, timeout=0, system="", images=None):
@@ -76,13 +75,13 @@ class Moment(unittest.TestCase):
         with mock.patch.object(notes.llm, "call", call):
             got = notes.ask(self.pid, "n-moment1", "What is he pointing at?", CLAUDE)
         self.assertEqual([p.name for p in seen["images"]], ["n-moment1.jpg"])
-        self.assertIn("A frame of the video at that moment is given", seen["prompt"])
+        self.assertIn("If an image is attached", seen["prompt"])
         self.assertTrue(got["thread"][-1]["saw"])
         seen.clear()
         with mock.patch.object(notes.llm, "call", call):   # (a model that sees no pictures: the words alone, said so)
             got = notes.ask(self.pid, "n-moment1", "And now?", PI)
         self.assertIsNone(seen["images"])
-        self.assertNotIn("A frame of the video", seen["prompt"])
+        self.assertNotIn("If an image is attached", seen["prompt"])
         self.assertNotIn("saw", got["thread"][-1])
 
     def test_a_frame_is_a_picture_of_its_note(self):
@@ -91,6 +90,21 @@ class Moment(unittest.TestCase):
                 notes.save_frame(self.pid, nid, data)
         self.assertIsNone(notes.frame_path(self.pid, "../meta.json"))
         self.assertIsNone(notes.frame_path(self.pid, "frames/n-none.jpg"))
+
+    def test_frame_follows_the_lifetime_of_its_saved_notes(self):
+        frame = notes.save_frame(self.pid, "n-moment1", JPEG)
+        self.assertIsNone(notes.note_frame(self.pid, frame))
+        n = self.note(frame=frame)
+        notes.put(self.pid, {**n, "id": "n-followup"})
+        notes.delete(self.pid, n["id"])
+        self.assertEqual(notes.note_frame(self.pid, frame).read_bytes(), JPEG)
+        notes.delete(self.pid, "n-followup")
+        self.assertIsNone(notes.frame_path(self.pid, frame))
+
+    def test_failed_note_write_does_not_leave_a_frame(self):
+        with mock.patch.object(notes, "_write", side_effect=OSError), self.assertRaises(OSError):
+            self.note(data=JPEG)
+        self.assertIsNone(notes.frame_path(self.pid, "frames/n-moment1.jpg"))
 
 
 class Pictures(unittest.TestCase):
@@ -101,7 +115,7 @@ class Pictures(unittest.TestCase):
         self.img = self.dir / "frame.jpg"
         self.img.write_bytes(JPEG)
 
-    def test_claude_code_reads_it_in_its_scratch_folder(self):
+    def test_claude_code_receives_an_image_without_file_access(self):
         seen = {}
 
         def run(cmd, input=None, cwd=None, **kw):
@@ -111,10 +125,13 @@ class Pictures(unittest.TestCase):
                 mock.patch.object(llm.agents, "run", run):
             out, _ = llm._claude("What is on screen?", {"type": "object"}, "sonnet", None, 60, images=[self.img])
         self.assertEqual(out, {"ok": True})
-        self.assertEqual(seen["files"], ["picture-1.jpg"])
+        self.assertEqual(seen["files"], [])
         i = seen["cmd"].index("--tools")
-        self.assertEqual(seen["cmd"][i + 1], "Read")
-        self.assertIn("picture-1.jpg", seen["prompt"])
+        self.assertEqual(seen["cmd"][i + 1], "")
+        self.assertEqual(seen["cmd"][seen["cmd"].index("--input-format") + 1], "stream-json")
+        parts = json.loads(seen["prompt"])["message"]["content"]
+        self.assertEqual(parts[0], {"type": "text", "text": "What is on screen?"})
+        self.assertEqual(parts[1]["source"]["media_type"], "image/jpeg")
 
     def test_codex_takes_it_with_i(self):
         seen = {}
@@ -137,9 +154,11 @@ class Pictures(unittest.TestCase):
             bodies.append(body)
             content = body["messages"][1]["content"]
             if isinstance(content, list):
-                raise llm_openai.urllib.error.HTTPError(url, 400, "image input is not supported", {}, None)
+                error = io.BytesIO(b'{"error":{"message":"image input is not supported"}}')
+                raise llm_openai.urllib.error.HTTPError(url, 400, "Bad Request", {}, error)
             return {"choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}]}
-        with mock.patch.object(llm_openai, "_post", post), mock.patch.object(llm_openai, "_WORKED", {}):
+        with mock.patch.dict("os.environ", {"TEXTFOLD_NO_MODELS": ""}), mock.patch.object(llm_openai, "_post", post), \
+                mock.patch.object(llm_openai, "_WORKED", {}):
             rec, _ = llm.call("What?", {"type": "object", "properties": {"ok": {"type": "boolean"}}}, API, self.dir / "cache", images=[self.img])
         parts = bodies[0]["messages"][1]["content"]
         self.assertEqual(parts[1]["image_url"]["url"][:23], "data:image/jpeg;base64,")
@@ -147,7 +166,8 @@ class Pictures(unittest.TestCase):
 
     def test_another_frame_another_answer_and_none_for_a_model_that_does_not_see(self):
         calls = []
-        with mock.patch.object(llm, "_once", lambda *a: calls.append(a) or ({"ok": True}, None)):
+        with mock.patch.dict("os.environ", {"TEXTFOLD_NO_MODELS": ""}), \
+                mock.patch.object(llm, "_once", lambda *a: calls.append(a) or ({"ok": True}, None)):
             llm.call("Q", {"type": "object"}, CLAUDE, self.dir / "c", images=[self.img])
             llm.call("Q", {"type": "object"}, CLAUDE, self.dir / "c", images=[self.img])   # (kept)
             other = self.dir / "other.jpg"
@@ -158,6 +178,15 @@ class Pictures(unittest.TestCase):
         self.assertEqual(len(calls[2]), 5)   # (Pi: no pictures passed)
         self.assertFalse(llm.sees(PI))
         self.assertTrue(llm.sees(CLAUDE) and llm.sees(API))
+
+    def test_reasoning_fallback_keeps_the_image(self):
+        spec = {**API, "effort": "high"}
+        with mock.patch.dict("os.environ", {"TEXTFOLD_NO_MODELS": ""}), mock.patch.object(
+                llm, "_once", side_effect=[RuntimeError("400: unsupported reasoning_effort"), ({"ok": True}, None)]) as one:
+            rec, _ = llm.call("Q", {"type": "object"}, spec, self.dir / "c", images=[self.img])
+        self.assertTrue(rec["saw"])
+        self.assertEqual(one.call_args.args[-1], [self.img])
+        self.assertIsNone(one.call_args.args[2]["effort"])
 
 
 if __name__ == "__main__":

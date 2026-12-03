@@ -128,7 +128,7 @@ def correct(pid, change):
         _write(pid, data)
 
 
-def put(pid, note):
+def put(pid, note, frame=None):
     """Add a note, or replace the one with its id. The server stamps the times."""
     if not isinstance(note, dict) or not str(note.get("id", "")).startswith("n-") or not isinstance(note.get("anchor"), dict):
         raise ValueError("bad note")
@@ -138,15 +138,32 @@ def put(pid, note):
         note["created"] = (old or {}).get("created") or note.get("created") or now()
         note["updated"] = now()
         data["notes"] = [n for n in data["notes"] if n["id"] != note["id"]] + [note]
-        _write(pid, data)
+        a = note["anchor"]
+        if "at" in a and not is_moment(a["at"]):
+            raise ValueError("bad video time")
+        if frame is not None:
+            if "at" not in a:
+                raise ValueError("a frame needs a video time")
+            a["frame"] = save_frame(pid, note["id"], frame)
+        try:
+            _write(pid, data)
+        except OSError:
+            if frame is not None:
+                _remove_unused_frame(pid, a["frame"], read(pid)["notes"])
+            raise
+        if old:
+            _remove_unused_frame(pid, old["anchor"].get("frame"), data["notes"])
     return data
 
 
 def delete(pid, nid):
     with _LOCK:
         data = read(pid)
+        old = next((n for n in data["notes"] if n["id"] == nid), None)
         data["notes"] = [n for n in data["notes"] if n["id"] != nid]
         _write(pid, data)
+        if old:
+            _remove_unused_frame(pid, old["anchor"].get("frame"), data["notes"])
     return data
 
 
@@ -422,7 +439,7 @@ def _moment(doc, a, tag, moment):
     it, each paragraph with when it begins, and whether a frame of the video then is attached (moment: {"times":
     {paragraph id: start}, "frame": True}). Returns the prompt's words for it ("" for any other question) and the
     paragraphs given."""
-    if not moment or not isinstance(a.get("at"), (int, float)):
+    if not moment or not is_moment(a.get("at")):
         return "", []
     from .youtube import clock
     at, units = float(a["at"]), doc["units"]
@@ -431,11 +448,10 @@ def _moment(doc, a, tag, moment):
     lines = "\n".join(f"[{tag(uid)}] ({clock(t)}) {plain(units[uid]['toks'], doc['atoms'])}" for t, uid in near)
     frame = bool(moment.get("frame"))
     text = (f"\n\nThey paused the video at {clock(at)} and asked about that moment"
-            + (". A frame of the video at that moment is given with this question: it shows what was on screen then" if frame else "")
             + f". What was being said around then, paragraph by paragraph with when each begins (the last to begin before "
             f"{clock(at)} was being said at that moment):\n{lines or '(nothing)'}\n\nWords like now, here, this, he or she in the "
-            "question mean that moment." + (" Say what the frame shows only as far as you can see it in the frame; do not "
-                                            "guess at what it does not show." if frame else ""))
+            "question mean that moment." + (" If an image is attached, it shows the video frame at that moment. Describe only "
+                                            "what is visible in the image." if frame else ""))
     return text, [uid for _, uid in near]
 
 
@@ -737,6 +753,10 @@ def ask(pid, nid, question, spec, timeout=300, ui=None, req=None, context="auto"
 FRAME = re.compile(r"frames/n-[a-z0-9]{1,24}\.(?:jpg|png)")
 
 
+def is_moment(at):
+    return type(at) in (int, float) and 0 <= at < math.inf
+
+
 def frame_path(pid, rel):
     """A note's frame (its anchor's "frame": frames/<note id>.jpg, in its document's folder), or None."""
     if not isinstance(rel, str) or not FRAME.fullmatch(rel):
@@ -745,11 +765,29 @@ def frame_path(pid, rel):
     return f if f.is_file() else None
 
 
+def note_frame(pid, rel):
+    """Serve only frames still referenced by a saved note."""
+    f = frame_path(pid, rel)
+    if f and _has_frame(rel, read(pid)["notes"]):
+        return f
+    return None
+
+
+def _has_frame(rel, notes):
+    return any(n["anchor"].get("frame") == rel for n in notes)
+
+
+def _remove_unused_frame(pid, rel, notes):
+    f = frame_path(pid, rel)
+    if f and not _has_frame(rel, notes):
+        f.unlink(missing_ok=True)
+
+
 def _moment_of(pid, doc, note, spec):
     """For a question on a moment of a video: what the prompt says of it (_moment), and its frame, for a model that sees
     pictures (llm.sees). (None, []) for any other question."""
     a = note.get("anchor") or {}
-    if not isinstance(a.get("at"), (int, float)):
+    if not is_moment(a.get("at")):
         return None, []
     from . import youtube
     v = youtube.reader_data(pid, doc) or {}
@@ -768,10 +806,12 @@ def save_frame(pid, nid, data):
     ext = "png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "jpg" if data[:3] == b"\xff\xd8\xff" else None
     if not ext:
         raise ValueError("bad frame")
-    d = store.pdir(pid) / "frames"
-    d.mkdir(exist_ok=True)
-    (d / f"{nid}.{ext}").write_bytes(data)
-    return f"frames/{nid}.{ext}"
+    rel = f"frames/{nid}.{ext}"
+    f = store.pdir(pid) / rel
+    f.parent.mkdir(exist_ok=True)
+    if not f.exists():
+        atomic.write_bytes(f, data, mode=0o600)
+    return rel
 
 
 def _spent(f):

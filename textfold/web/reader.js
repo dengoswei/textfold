@@ -720,6 +720,7 @@
     document.documentElement.lang = I18N.htmlLang(lang);
     document.documentElement.dataset.lang = lang;
     mirrorLang();
+    progCount = null; progressSoon(250);   // (the words counted again: another language, or more of it translated)
     // the reader's name for it in the library (m.name), if they gave one, over its own title in this language
     const trTitle = m.titles && m.titles[lang], below = m.name ? trTitle || m.title : trTitle ? m.title : '';
     paperHead.innerHTML = `<h1>${esc(m.name || trTitle || m.title)}</h1>${below ? `<div class="orig">${esc(below)}</div>` : ''}<div class="authors">${esc((m.authors || []).map(flipName).join(', '))}</div>` +
@@ -2739,6 +2740,7 @@
     try { answered = await post('/api/ask', { paper: D.meta.id, id: note.id, question: q, ui: readerLang, req: mine.req, ...(skill ? { skill } : {}), tools: askTools && toolsHere(), guide: askGuide }, mine.ctl.signal); }
     catch (err) {
       if (mine.ctl.signal.aborted || err.message === 'stopped') return;   // (stopAsk put it all back)
+      if (skill) forgetSkills();   // (a pick Codex no longer has: the menu looks again)
       answered = { ...note, thread: [...done, { q, a: '', lang: qlang, error: String(err.message || err).slice(0, 200) }] };
     } finally { if (asking.get(n.id) === mine) asking.delete(n.id); }
     notes = notes.filter((x) => x.id !== answered.id).concat([answered]);
@@ -2820,9 +2822,24 @@
     else if (b.classList.contains('np-stop') && chatNote) stopAsk(chatNote);
     else if (b.classList.contains('np-tdel') && chatNote) deleteTurn(chatNote, +b.dataset.turn);
   });
-  // Start a fresh catalog lookup each time the reader opens the slash menu.
+  // The skills Codex has on: one lookup shared by every field, kept a minute (the server keeps them longer, and
+  // looks an old list up again behind it: codex_skills.py), and begun as an ask field is first focused, so the
+  // menu is there when "/" is typed. A failed lookup, or a pick Codex no longer has, is not kept.
   const skillPickers = new WeakMap();
   const codexHere = () => D.app && window.DRApp?.askCodex?.();
+  let skillsLoad = null, skillsAt = 0;
+  function loadSkills() {
+    if (!skillsLoad || Date.now() - skillsAt > 60e3) {
+      skillsAt = Date.now();
+      const load = skillsLoad = post('/api/ask/skills', {}).then((d) => d.skills || [])
+        .catch((err) => { if (skillsLoad === load) skillsLoad = null; throw err; });
+    }
+    return skillsLoad;
+  }
+  const forgetSkills = () => { skillsLoad = null; };
+  for (const box of [npop, chat]) box.addEventListener('focusin', (e) => {
+    if (e.target.matches('.np-input, .ch-input') && codexHere()) loadSkills().catch(() => {});
+  });
   // the skill a question goes with: only one picked from the menu, still at the question's head (a question that
   // merely starts with "/word" is a question); the pick is spent with the question it went with
   function selectedSkill(field, question) {
@@ -2833,7 +2850,7 @@
   function closeSkillMenu(field) {
     const state = skillPickers.get(field);
     if (state) {
-      state.controller.abort();
+      state.gone = true;
       state.menu.remove();
       skillPickers.delete(field);
     }
@@ -2847,7 +2864,7 @@
     const state = skillPickers.get(previous);
     if (!state) return;
     skillPickers.delete(previous);
-    if (!codexHere() || !/^\/[^\s/]*$/u.test(field.value.trimStart())) { state.controller.abort(); return; }   // (sent meanwhile)
+    if (!codexHere() || !/^\/[^\s/]*$/u.test(field.value.trimStart())) { state.gone = true; return; }   // (sent meanwhile)
     skillPickers.set(field, state);
     state.field = field;
     field.closest('.np-compose').after(state.menu);
@@ -2896,15 +2913,16 @@
       menu.className = 'np-skills';
       menu.textContent = T[ui].n_skills_loading;
       field.closest('.np-compose').after(menu);
-      state = { menu, field, controller: new AbortController() };
+      state = { menu, field };
       skillPickers.set(field, state);
       try {
-        const data = await post('/api/ask/skills', {}, state.controller.signal);
-        if (skillPickers.get(state.field) !== state || !state.field.isConnected) return;
-        state.rows = data.skills;
+        const rows = await loadSkills();
+        if (state.gone || skillPickers.get(state.field) !== state || !state.field.isConnected) return;
+        state.rows = rows;
         renderSkills(state.field, state);
       } catch (err) {
-        if (err.name !== 'AbortError') { state.error = true; menu.textContent = err.message; }
+        if (state.gone) return;
+        state.error = true; menu.textContent = err.message;
       }
       if (box === npop && state.field.isConnected) { placePop(); menu.scrollIntoView({ block: 'nearest' }); }
     });
@@ -4556,6 +4574,7 @@ math { font-size: 1.05em; }
     bar.setAttribute('aria-valuenow', String(level));
     bar.setAttribute('aria-valuetext', T[ui].levels[level]);
     placeThumb();
+    progressSoon(250);   // (the time left is at the level shown)
   }
   const legend = document.getElementById('legend');
   const tagline = document.querySelector('.tagline');
@@ -4833,6 +4852,84 @@ math { font-size: 1.05em; }
   addEventListener('scroll', savePosSoon, { passive: true });
   addEventListener('pagehide', savePos);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') savePos(); });
+
+  // ── how far into the text: a thin line along the top of the window, and "37% · 12 min left" in the top bar (its
+  //    title: the level the time is at). The share is of the text's words (a long paragraph counts for more than a
+  //    short one) before the paragraph at the reading line, in the language read; the time left is the words still
+  //    ahead at the level shown (Full reads every word, Topic a line a paragraph), at 230 words a minute, a character
+  //    of Chinese, Japanese or Korean counted as half a word. The words are counted once a language, when first asked ──
+  const progLine = h('div', 'rprog');
+  progLine.setAttribute('aria-hidden', 'true');
+  progLine.append(h('i'));
+  const progText = h('span', 'rprog-t');
+  progText.setAttribute('role', 'status');
+  progText.hidden = true;
+  const topbarEl = document.querySelector('.topbar');   // (the line along its foot; a page without one: along the window's top)
+  (topbarEl || document.body).append(progLine);
+  (document.querySelector('.topbar .langpick') || {}).before?.(progText);
+  const WIDE = /[\u1100-\u11ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/gu;   // (Hangul, kana, Han)
+  const wordsIn = (text) => {
+    if (!text) return 0;
+    const wide = (text.match(WIDE) || []).length;
+    return wide / 2 + (wide ? text.replace(WIDE, ' ') : text).split(/\s+/).filter(Boolean).length;
+  };
+  // a paragraph's words at each level, 0 (Topic) to 4 (Full), as study.unit has them
+  function levelWords(uid) {
+    const u = U[uid];
+    try {
+      if (!u || !u.toks || !u.toks.length) return [0, 0, 0, 0, 0];
+      const all = wordsIn(toksText(u.toks, 0, u.toks.length - 1));
+      if (!u.lad) return [all, all, all, all, all];
+      const v = view(uid), brief = v.brief || [], tn = Math.min(v.tn || 0, brief.length);
+      const sents = (v.sents || []).map(([a, b]) => (b > a ? toksText(v.toks, a, b - 1) : ''));
+      const full = wordsIn(sents.join(' ')) || wordsIn(toksText(v.toks, 0, v.toks.length - 1));
+      const at = (toks) => (toks && toks.length ? wordsIn(toksText(toks, 0, toks.length - 1)) : 0);
+      return [at(v.topic), tn ? wordsIn(toksText(brief, 0, tn - 1)) : 0, at(brief),
+        wordsIn((v.ev || []).filter((k) => k < sents.length).map((k) => sents[k]).join(' ')), full];
+    } catch { return [0, 0, 0, 0, 0]; }
+  }
+  let progCount = null, progAt = -1, progTimer = 0;
+  function progCounts() {
+    if (progCount && progCount.lang === lang && progCount.n === IDS.length) return progCount;
+    const n = IDS.length, before = new Float64Array(n + 1), ahead = [0, 1, 2, 3, 4].map(() => new Float64Array(n + 1));
+    const words = IDS.map(levelWords);
+    for (let i = 0; i < n; i++) before[i + 1] = before[i] + words[i][4];
+    for (let i = n - 1; i >= 0; i--) for (let L = 0; L < 5; L++) ahead[L][i] = ahead[L][i + 1] + words[i][L];
+    return (progCount = { lang, n, before, ahead });
+  }
+  function progAtNow() {   // the paragraph at the reading line, as its place in IDS (n: past the last)
+    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) return IDS.length;
+    const el = viewAnchor();
+    if (el && el.dataset.u && order.has(el.dataset.u)) return order.get(el.dataset.u);
+    if (el && HEAD_IDX.has(el)) return HEAD_IDX.get(el);
+    // (between paragraphs, by a figure, over the title: the last paragraph begun above the reading line)
+    const line = innerHeight * 0.35;
+    let lo = 0, hi = IDS.length - 1, at = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1, r = unitEl.get(IDS[mid]).getBoundingClientRect();
+      if (r.top <= line) { at = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return at;
+  }
+  const minutes = (m, t) => (m < 1 ? t.rd_min_less : m < 60 ? t.rd_min.replace('{n}', Math.round(m))
+    : t.rd_hours.replace('{h}', Math.floor(m / 60)).replace('{n}', Math.round(m % 60)));
+  function drawProgress() {
+    if (!IDS.length) return;
+    if (busy || stage) { progressSoon(400); return; }   // (a zoom under way: once it is over)
+    const c = progCounts(), i = progAtNow();
+    if (i < 0) return;
+    progAt = i;
+    const t = T[ui], share = c.before[c.n] ? Math.min(1, c.before[Math.min(i, c.n)] / c.before[c.n]) : 0, pct = Math.round(share * 100);
+    const left = c.ahead[level][Math.min(i, c.n)] / 230;
+    progLine.firstChild.style.width = (i >= c.n ? 100 : share * 100) + '%';
+    progText.hidden = false;
+    progText.textContent = i >= c.n ? t.rd_pos_end : `${t.rd_pos.replace('{p}', pct)} · ${t.rd_left.replace('{t}', minutes(left, t))}`;
+    progText.title = t.rd_pos_tip.replace('{level}', t.levels[level]);
+  }
+  const progressSoon = (ms = 120) => { if (!progTimer) progTimer = setTimeout(() => { progTimer = 0; drawProgress(); }, ms); };
+  addEventListener('scroll', () => progressSoon(), { passive: true });
+  addEventListener('resize', () => progressSoon(300));
+  document.addEventListener('tf-lang', () => progressSoon(0));
 
   // a word over the page, for a while: where the text was opened, the focus just begun
   const pillEl = h('div', 'rpill');
@@ -5443,6 +5540,13 @@ math { font-size: 1.05em; }
       const lad = (trOf(c) && trOf(c).lad) || c.lad, take = lad && lad.take ? lad.take : [];
       return { id: c.id, num: c.num || '', title: secTitle(c), take: plainOf(take), topic: lad && lad.topic ? lad.topic.filter((i) => i < take.length).map((i) => tokPlain(take[i])).join(' ') : '',
         units: c.units.filter((uid) => U[uid] && U[uid].lad) };
+    },
+    // how far into the text the reading line is, by its words, 0 to 1 (as the top bar shows it); null before it is laid out
+    share() {
+      if (!IDS.length) return null;
+      const c = progCounts(), i = progAtNow();
+      if (i < 0) return null;
+      return i >= c.n ? 1 : c.before[c.n] ? c.before[i] / c.before[c.n] : 0;
     },
     // the section being read, and the paragraph
     here() {

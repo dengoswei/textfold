@@ -69,8 +69,9 @@
   POST /api/ask               {paper, id, question, req, tools, guide}: the model answers a note's question; the answer is stored in it
                               (tools: an agent on this computer looks it up on the web with its own tools: agents.py)
   POST /api/ask/stop          {req}: that question stopped: its answer, when it comes, is not stored
-  POST /api/ask/skills        the skills Codex has on, to ask a question with one ({skills}; the body is not read; 400:
-                              questions are not answered by Codex)
+  POST /api/ask/skills        {refresh?}: the skills Codex has on, to ask a question with one ({skills}; 400: questions are
+                              not answered by Codex). Kept in memory (codex_skills.TTL): given at once, an old list
+                              looked up again behind it; refresh: listed afresh
   POST /api/record            {items: [{paper, note}], ui, kind: "digest" | "ask", question}: a document of the library made
                               of those notes, in its folder of records, as a job (the sidebar shows it being written; its
                               pid once done): the overview the model writes of them (without a model, the notes alone), or
@@ -1252,7 +1253,8 @@ def make_handler(jobs):
                 if u.path == "/api/ask/skills":   # (a POST: it starts Codex, which no page elsewhere may make it do)
                     from . import codex_skills
                     try:
-                        return self.json({"skills": codex_skills.list_enabled(models.ask_spec())})
+                        return self.json({"skills": codex_skills.list_enabled(
+                            models.ask_spec(), refresh=bool(body.get("refresh")))})
                     except ValueError as e:   # no Codex model for questions
                         return self.json({"error": str(e)}, 400)
                     except Exception as e:

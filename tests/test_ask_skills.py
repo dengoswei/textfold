@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -48,6 +50,9 @@ for line in sys.stdin:
 
 class AskSkills(unittest.TestCase):
     def setUp(self):
+        codex_skills.forget()
+        self.addCleanup(codex_skills.forget)
+        self.lists = 0
         self.rows = [{"name": "same", "path": path, "enabled": enabled, "description": "a skill"}
                      for path, enabled in [("/first", True), ("/second", True), ("/disabled", False)]]
         self.requests = {}
@@ -55,6 +60,7 @@ class AskSkills(unittest.TestCase):
         def request(number, method, params):
             self.requests[method] = params
             if method == "skills/list":
+                self.lists += 1
                 return {"data": [{"skills": self.rows}]}
             if method == "thread/start":
                 return {"thread": {"id": "thread"}}
@@ -79,7 +85,8 @@ class AskSkills(unittest.TestCase):
     def test_catalog_refresh_and_selected_path(self):
         self.assertEqual(len(codex_skills.list_enabled({})), 2)
         self.rows.append({"name": "new", "path": "/new", "enabled": True, "description": "newly installed"})
-        self.assertIn("new", [s["name"] for s in codex_skills.list_enabled({})])
+        self.assertNotIn("new", [s["name"] for s in codex_skills.list_enabled({})])   # (the list kept)
+        self.assertIn("new", [s["name"] for s in codex_skills.list_enabled({}, refresh=True)])
         self.assertTrue(self.requests["skills/list"]["forceReload"])
         self.assertEqual(self.ask(name="same", path="/second"), {"answer": "done"})
         self.assertEqual(self.requests["turn/start"]["input"][1], {"type": "skill", "name": "same", "path": "/second"})
@@ -90,6 +97,54 @@ class AskSkills(unittest.TestCase):
             with self.subTest(skill=skill), self.assertRaises(ValueError):
                 self.ask(**skill)
         self.assertNotIn("turn/start", self.requests)
+
+    def test_the_list_is_kept_and_a_question_uses_it(self):
+        codex_skills.list_enabled({})
+        codex_skills.list_enabled({})
+        self.assertEqual(self.lists, 1)   # (the menu opened again: Codex not started again)
+        self.assertEqual(self.ask(name="same", path="/first"), {"answer": "done"})
+        self.assertEqual(self.lists, 1)   # (the pick is in the list kept: not listed again)
+        self.assertEqual(self.requests["turn/start"]["input"][1]["path"], "/first")
+
+    def test_a_skill_installed_since_is_found_by_listing_again(self):
+        codex_skills.list_enabled({})
+        self.rows.append({"name": "new", "path": "/new", "enabled": True, "description": "newly installed"})
+        self.assertEqual(self.ask(name="new", path="/new"), {"answer": "done"})
+        self.assertEqual(self.lists, 2)
+        self.assertIn("new", [s["name"] for s in codex_skills.list_enabled({})])   # (and kept)
+
+    def test_an_old_list_is_given_and_looked_up_again_behind_it(self):
+        codex_skills.list_enabled({})
+        self.rows.append({"name": "new", "path": "/new", "enabled": True, "description": "newly installed"})
+        with patch.object(codex_skills, "TTL", -1):
+            self.assertNotIn("new", [s["name"] for s in codex_skills.list_enabled({})])
+            for _ in range(100):
+                if "new" in [s["name"] for s in (codex_skills._cache.get((None, None)) or (0, []))[1]]:
+                    break
+                time.sleep(.02)
+        self.assertIn("new", [s["name"] for s in codex_skills.list_enabled({})])
+
+    def test_one_lookup_at_a_time(self):
+        gate, started = threading.Event(), threading.Event()
+        real = codex_skills.catalog
+
+        def slow(request, cwd, reload=True):
+            started.set()
+            gate.wait(5)
+            return real(request, cwd, reload)
+        got = []
+        with patch.object(codex_skills, "catalog", slow):
+            first = threading.Thread(target=lambda: got.append(codex_skills.list_enabled({})))
+            first.start()
+            started.wait(5)
+            second = threading.Thread(target=lambda: got.append(codex_skills.list_enabled({})))
+            second.start()
+            time.sleep(.1)
+            gate.set()
+            first.join(5)
+            second.join(5)
+        self.assertEqual(self.lists, 1)
+        self.assertEqual(got[0], got[1])
 
     def test_a_skill_without_its_keys_is_left_out(self):
         self.rows[:] = [{"name": "bare"}, {"name": "on", "enabled": True}, "not a skill"]
@@ -104,6 +159,8 @@ class AppServer(unittest.TestCase):
         self.tmp = Path(tmp.name)
         (self.tmp / "server.py").write_text(SERVER, encoding="utf-8")
         self.log = self.tmp / "log.txt"
+        codex_skills.forget()
+        self.addCleanup(codex_skills.forget)
 
     def ask(self, mode, effort=None, timeout=20):
         cmd = [sys.executable, str(self.tmp / "server.py"), mode, str(self.log)]
@@ -120,6 +177,15 @@ class AppServer(unittest.TestCase):
         self.assertEqual(self.ask("ok"), {"answer": "done"})
         args, _ = self.sent()
         self.assertEqual(args, [*agents.CODEX_LEAN, "app-server"])   # (lean, as every other start of Codex)
+
+    def test_a_kept_list_spares_the_question_a_second_listing(self):
+        cmd = [sys.executable, str(self.tmp / "server.py"), "ok", str(self.log)]
+        with patch.object(agents, "path_of", lambda r: "/codex"), patch.object(agents, "argv", lambda p: cmd), \
+             patch.object(agents, "child_env", lambda: dict(os.environ)):
+            self.assertEqual([x["name"] for x in codex_skills.list_enabled({"runtime": "codex"})], ["s"])
+        self.assertEqual(self.ask("ok"), {"answer": "done"})
+        rows = [json.loads(x) for x in self.log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r.get("method") for r in rows if isinstance(r, dict) and r.get("method") == "skills/list"], ["skills/list"])
 
     def test_off_is_none_and_low_where_none_is_refused(self):
         self.assertEqual(self.ask("refuse", "off"), {"answer": "done"})

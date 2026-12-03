@@ -102,6 +102,26 @@ class Capture(unittest.TestCase):
                 capture.receive(dict(SNAP, read=read))
         self.assertFalse(store.pdir(youtube.pid_of("AbC_dEf-123")).exists())
 
+    def test_stored_in_a_translation_it_is_stored_again_in_the_language_it_is_spoken_in(self):
+        pid = youtube.pid_of("AbC_dEf-123")
+        zh = dict(YT, html=TRANSCRIPT.replace("Rivers carry water", "河流把水"), language="zh-Hans", spoken="")
+        capture.receive(dict(SNAP, read={"youtube": zh}))   # (as before the spoken language was asked for)
+        self.assertEqual(json.loads((store.pdir(pid) / "video.json").read_text())["language"], "zh-Hans")
+        en = dict(YT, language="en", spoken="en")
+        r = capture.receive(dict(SNAP, read={"youtube": en}))
+        self.assertTrue(r["new"])
+        video = json.loads((store.pdir(pid) / "video.json").read_text())
+        self.assertEqual((video["language"], video["spoken"]), ("en", "en"))
+        self.assertFalse(capture.receive(dict(SNAP, read={"youtube": en}))["new"])   # (right already: kept)
+        (store.pdir(pid) / "notes.json").write_text("{}")
+        self.assertFalse(youtube.mistaken(pid, dict(en, language="en")))
+
+    def test_with_notes_on_it_a_mistaken_one_is_kept(self):
+        pid = youtube.pid_of("AbC_dEf-123")
+        capture.receive(dict(SNAP, read={"youtube": dict(YT, language="zh-Hans")}))
+        (store.pdir(pid) / "notes.json").write_text("{}")
+        self.assertFalse(capture.receive(dict(SNAP, read={"youtube": dict(YT, language="en", spoken="en")}))["new"])
+
     def test_a_link_pasted_goes_to_the_browser(self):
         with self.assertRaisesRegex(ValueError, "youtube-browser"):
             store.resolve("https://youtu.be/AbC_dEf-123")

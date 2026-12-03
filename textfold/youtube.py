@@ -186,7 +186,8 @@ def store_capture(pid, url, yt, snapshot, taken=None):
         meta["source"]["captions"] = str(yt["language"])[:20]
     local.store_doc(pid, article(chapters, paras), meta, "snapshot.html", snapshot or "", lambda folder: (lambda src: src))
     video = {"format": FORMAT, "version": VERSION, "id": vid, "url": watch_url(vid), "channel": channel, "published": published,
-             "language": str(yt.get("language") or "")[:20], "description": str(yt.get("description") or "")[:5000],
+             "language": str(yt.get("language") or "")[:20], "spoken": str(yt.get("spoken") or "")[:20],
+             "description": str(yt.get("description") or "")[:5000],
              "chapters": chapters, "paragraphs": [{"start": p["start"], "text": p["text"]} for p in paras]}
     try:
         video["times"] = times_of(store.parsed(pid), paras)
@@ -194,6 +195,28 @@ def store_capture(pid, url, yt, snapshot, taken=None):
         video["times"] = {}
     (store.pdir(pid) / "video.json").write_text(json.dumps(video, ensure_ascii=False, indent=1), encoding="utf-8")
     return pid
+
+
+def base(code):
+    return str(code or "").strip().lower().replace("_", "-").split("-")[0]
+
+
+def mistaken(pid, yt):
+    """Whether a video stored before is in another language than it is spoken in, and this reading (yt) has it in its
+    own (an English talk stored from a viewer's Chinese subtitles, before the spoken language was asked for: #youtube),
+    with no notes made on it yet: then it is stored again."""
+    from . import store
+    d = store.pdir(pid)
+    if (d / "notes.json").exists() or not isinstance(yt, dict):
+        return False
+    spoken, now = base(yt.get("spoken")), base(yt.get("language"))
+    if not spoken or now != spoken:
+        return False
+    try:
+        was = json.loads(store.read_text(d / "video.json"))
+    except (OSError, ValueError):
+        return False
+    return base(was.get("language")) not in ("", spoken)
 
 
 def reader_data(pid, doc):

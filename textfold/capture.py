@@ -169,10 +169,14 @@ def receive(msg):
     vid = youtube.video_id(url)
     if vid:   # a video, with its transcript as Defuddle read it in the page (extension/reader.js tfYouTube)
         pid = youtube.pid_of(vid)
+        read = msg.get("read") if isinstance(msg.get("read"), dict) else {}
+        yt = read.get("youtube") if isinstance(read.get("youtube"), dict) else None
         new = not (store.pdir(pid) / "meta.json").exists()
+        if not new and youtube.mistaken(pid, yt):   # (stored before in another language than it is spoken in: again)
+            from . import library
+            store.trash(pid, library.placement(pid))
+            new = True
         if new:
-            read = msg.get("read") if isinstance(msg.get("read"), dict) else {}
-            yt = read.get("youtube") if isinstance(read.get("youtube"), dict) else None
             if not yt:
                 raise ValueError("youtube-notranscript")
             youtube.store_capture(pid, url, yt, html, msg.get("taken") if isinstance(msg.get("taken"), str) else None)

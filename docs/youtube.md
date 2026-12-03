@@ -13,8 +13,13 @@ On a video's page (`youtube.com/watch`, `/shorts/`, `/live/`, `youtu.be`), the b
 and then the transcript (extension/reader.js, `tfYouTube`) with Defuddle's YouTube extractor, in the page as you have it
 open, signed in:
 
-1. On a copy of the page: the extractor asks YouTube's player API for the caption tracks (the creator's, else the
-   automatic ones, in the video's own language) and the chapters, and fetches the captions. A copy, because when the
+1. On a copy of the page: the extractor asks YouTube's player API for the caption tracks and the chapters, and fetches
+   the captions in the language the video is **spoken** in: the language of its automatic captions (made from its
+   sound), else of its audio track. The creator's own captions in that language come first, else the automatic ones.
+   (Left to itself, the extractor took the track YouTube offers this viewer first, which for a viewer whose YouTube is
+   in another language can be a translation: an English talk came in as Chinese subtitles. TextFold folds a text in
+   its own language, and translates it when you ask.) A video stored before in another language than it is spoken in,
+   with no notes on it yet, is stored again when the button is clicked on it. A copy, because when the
    extractor finds nothing Defuddle goes on to read the page as an article, which changes the document it reads.
 2. With nothing found: on the page itself, for the transcript alone, which may open the page's own transcript panel
    (… › Show transcript) to read it there.

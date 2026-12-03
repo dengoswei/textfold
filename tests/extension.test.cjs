@@ -222,3 +222,18 @@ test('the extension asks for the tab it is clicked on, and nothing more', () => 
   assert.equal(m.host_permissions, undefined);
   assert.equal(m.manifest_version, 3);
 });
+
+test("a video's spoken language: its automatic captions', else its audio track's; its player's data read from a page", () => {
+  const self = {};
+  vm.runInContext(fs.readFileSync(path.join(dir, 'reader.js'), 'utf8'), vm.createContext({ self, console }));
+  const tl = (tracks, audio) => ({ captions: { playerCaptionsTracklistRenderer: { captionTracks: tracks, ...(audio ? { audioTracks: audio, defaultAudioTrackIndex: 0 } : {}) } } });
+  // (a viewer whose YouTube speaks Chinese: the Chinese track offered first, the talk spoken in English)
+  assert.equal(self.tfSpoken(tl([{ languageCode: 'zh-Hans', kind: '' }, { languageCode: 'en', kind: 'asr' }, { languageCode: 'en' }])), 'en');
+  assert.equal(self.tfSpoken(tl([{ languageCode: 'de' }, { languageCode: 'fr' }], [{ audioTrackId: 'fr.4' }])), 'fr');
+  assert.equal(self.tfSpoken(tl([{ languageCode: 'ja' }])), 'ja');
+  assert.equal(self.tfSpoken(tl([{ languageCode: 'de' }, { languageCode: 'fr' }])), null);
+  assert.equal(self.tfSpoken(null), null);
+  const page = 'var a = 1; var ytInitialPlayerResponse = {"videoDetails": {"videoId": "x", "title": "a } and a \\" quote {"}, "n": [1, {"m": 2}]}; var b = {};';
+  assert.deepEqual(plain(self.tfInline(page, 'ytInitialPlayerResponse')), { videoDetails: { videoId: 'x', title: 'a } and a " quote {' }, n: [1, { m: 2 }] });
+  assert.equal(self.tfInline('nothing here', 'ytInitialPlayerResponse'), null);
+});

@@ -142,14 +142,78 @@
   };
 
   // A YouTube video's page: its transcript, read by Defuddle's YouTube extractor in the page as the reader has it open
-  // (signed in), which asks YouTube's player for the captions (the creator's, else the automatic ones) and for its
-  // chapters (textfold/youtube.py). First on a copy of the page: should the extractor find nothing, Defuddle goes on to
-  // read it as an article, which changes the document it reads. Then, with nothing found, on the page itself for the
-  // transcript alone, which may open the page's own transcript panel to read it there.
+  // (signed in), which asks YouTube's player for the captions and for its chapters (textfold/youtube.py). The captions
+  // in the language the video is spoken in (tfSpoken): left to itself the extractor takes the track YouTube offers this
+  // viewer first, which for a viewer whose YouTube speaks another language can be a translation (an English talk read
+  // in Chinese subtitles); TextFold folds a text in its own language and translates it when asked. First on a copy of the
+  // page: should the extractor find nothing, Defuddle goes on to read it as an article, which changes the document it
+  // reads. Then, with nothing found, on the page itself for the transcript alone, which may open the page's own
+  // transcript panel to read it there.
+  const videoOf = (url) => {
+    try {
+      const u = new URL(url);
+      const m = /^\/(?:shorts|live|embed)\/([\w-]{11})/.exec(u.pathname);
+      return u.hostname === 'youtu.be' ? u.pathname.slice(1, 12) : m ? m[1] : u.searchParams.get('v');
+    } catch { return null; }
+  };
+  // the JSON object a page's script assigns to name (ytInitialPlayerResponse = {...}), read to its closing brace
+  self.tfInline = (text, name) => {
+    const at = text.indexOf(name);
+    const start = at < 0 ? -1 : text.indexOf('{', at);
+    if (start < 0) return null;
+    let depth = 0, inString = false, escaped = false;
+    for (let i = start; i < text.length; i++) {
+      const c = text[i];
+      if (inString) { if (escaped) escaped = false; else if (c === '\\') escaped = true; else if (c === '"') inString = false; continue; }
+      if (c === '"') inString = true;
+      else if (c === '{') depth += 1;
+      else if (c === '}' && --depth === 0) { try { return JSON.parse(text.slice(start, i + 1)); } catch { return null; } }
+    }
+    return null;
+  };
+  // the language a video is spoken in, from its player's data: its automatic captions' (made from its sound), else its
+  // audio track's ("en.4"), else its one track's; null when it does not say
+  self.tfSpoken = (player) => {
+    const r = player && player.captions && player.captions.playerCaptionsTracklistRenderer;
+    const tracks = (r && Array.isArray(r.captionTracks) && r.captionTracks) || [];
+    const asr = tracks.find((t) => t && t.kind === 'asr' && t.languageCode);
+    if (asr) return asr.languageCode;
+    const audio = (r && Array.isArray(r.audioTracks) && r.audioTracks) || [];
+    const track = audio[r && typeof r.defaultAudioTrackIndex === 'number' ? r.defaultAudioTrackIndex : 0] || {};
+    const m = /^([a-z]{2,3}(?:-[A-Za-z0-9]+)?)\./.exec(track.audioTrackId || '');
+    if (m) return m[1];
+    return tracks.length === 1 && tracks[0].languageCode ? tracks[0].languageCode : null;
+  };
+  // the video's player data: the page's own, when it is this video's (a page reached inside YouTube keeps the first
+  // video's), else from the video's page as this browser has it
+  async function playerOf(url) {
+    const vid = videoOf(url), mine = (p) => p && p.videoDetails && p.videoDetails.videoId === vid ? p : null;
+    for (const s of document.querySelectorAll('script')) {
+      if ((s.textContent || '').includes('ytInitialPlayerResponse')) {
+        const p = mine(self.tfInline(s.textContent, 'ytInitialPlayerResponse'));
+        if (p) return p;
+      }
+    }
+    if (!vid) return null;
+    try {
+      const r = await fetch(`${location.origin}/watch?v=${vid}`, { credentials: 'include' });
+      return mine(self.tfInline(await r.text(), 'ytInitialPlayerResponse'));
+    } catch { return null; }
+  }
   self.tfYouTube = async (url) => {
     const out = { errors: [] };
+    let spoken = null, tracks = [];
     try {
-      const r = await new self.Defuddle(document.cloneNode(true), { url }).parseAsync();
+      const player = await playerOf(url);
+      spoken = self.tfSpoken(player);
+      tracks = ((((player || {}).captions || {}).playerCaptionsTracklistRenderer || {}).captionTracks || [])
+        .map((t) => ({ language: t.languageCode || '', kind: t.kind || '' }));
+    } catch (e) { out.errors.push(`player: ${e && e.message}`); }
+    out.spoken = spoken || '';
+    out.tracks = tracks;
+    const options = { url, ...(spoken ? { language: spoken } : {}) };
+    try {
+      const r = await new self.Defuddle(document.cloneNode(true), options).parseAsync();
       const v = r.variables || {};
       if (/class="[^"]*transcript-segment/.test(r.content || '')) {
         Object.assign(out, { html: r.content, title: r.title || v.title || '', author: r.author || v.author || '', published: r.published || v.published || '',
@@ -158,7 +222,7 @@
       }
     } catch (e) { out.errors.push(`copy: ${e && e.message}`); }
     try {
-      const v = await new self.Defuddle(document, { url }).fetchAsyncVariables();
+      const v = await new self.Defuddle(document, options).fetchAsyncVariables();
       if (v && v.transcript) {
         Object.assign(out, { text: v.transcript, title: v.title || document.title.replace(/ - YouTube$/, ''), author: v.author || '',
           published: v.published || '', language: v.language || '', description: v.description || '' });

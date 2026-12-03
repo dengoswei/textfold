@@ -293,6 +293,47 @@ ipcMain.handle('capture-rect', async (e, rect) => {
   if (img.getSize().width > 1280) img = img.resize({ width: 1280, quality: 'good' });
   return img.toJPEG(82);
 });
+// A YouTube link pasted in the app (textfold/web/app.js; textfold/youtube.py): the video's page, opened in a window of
+// the app's own that is never shown (its sound off), read by the extractor TextFold's browser button runs
+// (extension/reader.js tfYouTube, with Defuddle), in a world of its own beside the page's, as an extension's script runs:
+// it reads the page and asks YouTube's player for the captions as the page would, and YouTube's own rules for its
+// page's scripts (Trusted Types) do not bind it. The window keeps its own session (persist:textfold-video), so a consent
+// given or a sign-in made there once (video:signin) holds. {youtube: the reading} or {error}.
+const VIDEO_URL = /^https:\/\/(?:(?:www|m)\.youtube\.com\/(?:watch\?|shorts\/|live\/)|youtu\.be\/)/;
+const VIDEO_SESSION = 'persist:textfold-video';
+const READER = () => ['vendor/defuddle/defuddle.js', 'reader.js'].map((f) => path.join(CODE, 'extension', f));
+const within = (p, ms, why) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(why)), ms))]);
+ipcMain.handle('video:read', async (_e, url) => {
+  url = String(url || '');
+  if (!VIDEO_URL.test(url)) return { error: 'not-a-video' };
+  let code;
+  try { code = await Promise.all(READER().map((f) => fs.promises.readFile(f, 'utf8'))); } catch { return { error: 'no-reader' }; }
+  const win = new BrowserWindow({ show: false, width: 1280, height: 900, webPreferences: { partition: VIDEO_SESSION, sandbox: true, contextIsolation: true, backgroundThrottling: false } });
+  win.webContents.setAudioMuted(true);
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  try {
+    await within(win.loadURL(url), 30000, 'youtube-timeout');
+    const at = new URL(win.webContents.getURL());
+    if (/^consent\.|^accounts\./.test(at.hostname)) return { error: 'youtube-consent' };
+    const world = 1007;   // (any number of TextFold's own: the page's world is 0)
+    await win.webContents.executeJavaScriptInIsolatedWorld(world, code.map((c, k) => ({ code: c, url: `textfold://reader/${k}` })));
+    const youtube = await within(win.webContents.executeJavaScriptInIsolatedWorld(world, [{ code: `self.tfYouTube(${JSON.stringify(win.webContents.getURL())})` }]),
+      60000, 'youtube-timeout');
+    return { youtube, url: win.webContents.getURL() };
+  } catch (err) {
+    return { error: String((err && err.message) || err).slice(0, 300) };
+  } finally {
+    win.destroy();
+  }
+});
+// YouTube in a window of that session, shown: to accept its cookies, or sign in for a video only a member may watch
+ipcMain.handle('video:signin', async (e) => {
+  const win = new BrowserWindow({ width: 1100, height: 820, parent: BrowserWindow.fromWebContents(e.sender) || undefined,
+    title: 'YouTube · TextFold', webPreferences: { partition: VIDEO_SESSION, sandbox: true, contextIsolation: true } });
+  win.webContents.setWindowOpenHandler(({ url: u }) => { if (/^https?:/.test(u)) shell.openExternal(u); return { action: 'deny' }; });
+  await win.loadURL('https://www.youtube.com/');
+  return true;
+});
 // the folder the library is to go to, or the library to open (Settings: textfold/storage_settings.py), in the system's
 // own dialog: its path, or null
 ipcMain.handle('storage:choose-folder', async (e) => {

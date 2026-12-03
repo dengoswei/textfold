@@ -5,13 +5,19 @@ beside its text and the two stay together.
 
 ## How it comes in
 
-Only from the video's own page, with TextFold's button in the browser (extension 0.2.0 or later). YouTube gives its
-captions to its own player, not to programs, so TextFold never asks YouTube for anything itself: a YouTube link pasted
-on the landing says to use the button instead (`youtube-browser`).
+Three ways, all reading the captions in the language the video is **spoken** in (below):
 
-On a video's page (`youtube.com/watch`, `/shorts/`, `/live/`, `youtu.be`), the button reads the page as for any other,
-and then the transcript (extension/reader.js, `tfYouTube`) with Defuddle's YouTube extractor, in the page as you have it
-open, signed in:
+| Where | How | Needs |
+|---|---|---|
+| **The TextFold app** | paste the link on the landing: the app opens the video's page in a window of its own that is never shown, and runs the browser button's extractor there (desktop/main.js `video:read`) | nothing; a consent or sign-in YouTube asks for is given once in the app's YouTube window, which it opens |
+| **Anywhere** (the app, `textfold serve`) | paste the link: TextFold asks **yt-dlp** for the video's details and one caption track (youtube.py `fetch`) | yt-dlp installed (found where agents are, or named by `TEXTFOLD_YTDLP`) |
+| **Your browser** | click TextFold's button on the video's page (extension 0.2.0 or later) | the extension |
+
+In the app a pasted link tries the app's own window first, then yt-dlp. With neither able to read it, the landing says
+which ways there are (`youtube-browser`); a video without captions says so (`youtube-notranscript`).
+
+The button, or the app's window, reads the transcript with Defuddle's YouTube extractor (extension/reader.js,
+`tfYouTube`), in the page as it is open:
 
 1. On a copy of the page: the extractor asks YouTube's player API for the caption tracks and the chapters, and fetches
    the captions in the language the video is **spoken** in: the language of its automatic captions (made from its

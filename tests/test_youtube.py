@@ -129,5 +129,127 @@ class Capture(unittest.TestCase):
         self.assertEqual(store.resolve("https://youtu.be/AbC_dEf-123"), youtube.pid_of("AbC_dEf-123"))   # (once it is there)
 
 
+# a yt-dlp of its own: -J gives a video's details (a Chinese translation among the automatic captions, the talk spoken
+# in English, two chapters), the captions asked for are written where -o says, as json3
+FAKE_YTDLP = r"""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(args) + "\n")
+if "-J" in args:
+    print(json.dumps({"id": "AbC_dEf-123", "title": "How rivers bend", "channel": "Earth Lab", "upload_date": "20250304",
+        "description": "A talk.", "language": None,
+        "chapters": [{"start_time": 0, "title": "Introduction"}, {"start_time": 60, "title": "Meanders"}],
+        "subtitles": {"live_chat": [{"ext": "json"}]},
+        "automatic_captions": {"zh-Hans": [{"ext": "json3"}], "en-orig": [{"ext": "json3"}], "en": [{"ext": "json3"}]}}))
+    sys.exit(0)
+out = args[args.index("-o") + 1].replace("%(ext)s", args[args.index("--sub-langs") + 1] + ".json3")
+events = [{"tStartMs": 1000 * t, "dDurationMs": 4000, "segs": [{"utf8": w}]} for t, w in
+          [(0, "rivers carry water to the sea"), (5, "and they carve the land."), (25, "so today we look at meanders"),
+           (61, "water runs faster on the outside of a bend"), (66, "so it wears that bank away.")]]
+open(out, "w").write(json.dumps({"events": events}))
+"""
+
+
+class Pasted(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.tool = self.tmp / "yt-dlp"
+        self.tool.write_text(FAKE_YTDLP)
+        self.tool.chmod(0o755)
+        self.log = self.tmp / "log"
+        for p in (mock.patch.object(store, "DATA", self.tmp / "data"),
+                  mock.patch.dict("os.environ", {"FAKE_LOG": str(self.log), "TEXTFOLD_YTDLP": str(self.tool)})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_without_yt_dlp_a_link_goes_to_the_browser_or_the_app(self):
+        with mock.patch.dict("os.environ", {"TEXTFOLD_YTDLP": str(self.tmp / "none")}):
+            with self.assertRaisesRegex(ValueError, "youtube-browser"):
+                store.resolve("https://youtu.be/AbC_dEf-123")
+
+    def test_a_link_pasted_is_read_by_yt_dlp_in_the_language_it_is_spoken_in(self):
+        pid = store.resolve("https://www.youtube.com/watch?v=AbC_dEf-123&t=5")
+        self.assertEqual(pid, youtube.pid_of("AbC_dEf-123"))
+        youtube.fetch(pid)
+        calls = [json.loads(x) for x in self.log.read_text().splitlines()]
+        sub = calls[1]
+        self.assertEqual((sub[sub.index("--sub-langs") + 1], "--write-auto-subs" in sub), ("en-orig", True))   # (not zh-Hans)
+        meta = json.loads((store.pdir(pid) / "meta.json").read_text())
+        self.assertEqual((meta["title"], meta["authors"], meta["date"], meta["source"]["via"]), ("How rivers bend", ["Earth Lab"], "2025-03-04", "yt-dlp"))
+        video = json.loads((store.pdir(pid) / "video.json").read_text())
+        self.assertEqual((video["language"], video["spoken"]), ("en", "en"))
+        self.assertEqual([p["start"] for p in video["paragraphs"]], [0.0, 25.0, 61.0])   # (a sentence's end after 20 s; a chapter)
+        self.assertEqual(video["paragraphs"][0]["text"], "rivers carry water to the sea and they carve the land.")
+        doc = store.parsed(pid)
+        self.assertEqual([c["title"] for c in doc["chunks"] if c["units"]], ["Introduction", "Meanders"])
+        self.assertEqual(store.resolve("https://youtu.be/AbC_dEf-123"), pid)   # (stored: no yt-dlp asked)
+        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+
+    def test_the_track_the_creator_s_own_first_never_a_translation(self):
+        both = {"language": "en", "subtitles": {"en-GB": [{}], "de": [{}]}, "automatic_captions": {"en-orig": [{}], "de": [{}]}}
+        self.assertEqual(youtube.track_of(both), ("en-GB", "subs", "en"))
+        self.assertEqual(youtube.track_of({"automatic_captions": {"fr-orig": [{}], "en": [{}]}}), ("fr-orig", "auto", "fr"))
+        self.assertIsNone(youtube.track_of({"automatic_captions": {"en": [{}], "de": [{}]}}))   # (which was spoken: not said)
+
+    def test_webvtt_s_rolling_lines_said_once(self):
+        f = self.tmp / "v.en.vtt"
+        f.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nrivers carry\n\n00:00:02.000 --> 00:00:04.000\n"
+                     "rivers carry\nwater &amp; sand<00:00:03.000><c> on</c>\n")
+        self.assertEqual(youtube.segments(f), [(0.0, 2.0, "rivers carry"), (2.0, 4.0, "water & sand on")])
+
+
+class AppRoute(unittest.TestCase):
+    """POST /api/video, as the app asks it (app.js viaApp), on a server of its own."""
+
+    @classmethod
+    def setUpClass(cls):
+        import os, site, socket, subprocess, sys, time, urllib.request
+        cls.tmp = tempfile.TemporaryDirectory()
+        home, data = Path(cls.tmp.name) / "home", Path(cls.tmp.name) / "data"
+        home.mkdir()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            cls.port = s.getsockname()[1]
+        env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "TEXTFOLD_DATA": str(data), "TEXTFOLD_NO_MODELS": "1",
+               "TEXTFOLD_YTDLP": str(Path(cls.tmp.name) / "none"), "PYTHONUSERBASE": site.getuserbase()}
+        cls.proc = subprocess.Popen([sys.executable, "-m", "textfold", "serve", "--port", str(cls.port)],
+                                    cwd=Path(__file__).resolve().parent.parent, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/api/papers", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(timeout=10)
+        cls.tmp.cleanup()
+
+    def call(self, path, body):
+        import urllib.error, urllib.request
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{self.port}"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_not_stored_then_stored_from_the_app_s_reading(self):
+        url = "https://www.youtube.com/watch?v=AbC_dEf-123"
+        self.assertEqual(self.call("/api/video", {"url": url}), (404, {"error": "not-stored", "paper": youtube.pid_of("AbC_dEf-123")}))
+        self.assertEqual(self.call("/api/video", {"url": url, "youtube": {"html": "<p>none</p>"}})[0], 422)
+        code, got = self.call("/api/video", {"url": url, "youtube": dict(YT, spoken="en")})
+        self.assertEqual((code, got["stored"]), (200, False))
+        self.assertEqual(self.call("/api/video", {"url": url})[1], {"paper": got["paper"], "stored": True})
+        self.assertEqual(self.call("/api/generate", {"paper": "https://youtu.be/ZZZZZZZZZZZ"}), (400, {"error": "youtube-browser"}))
+        self.assertEqual(self.call("/api/video", {"url": "https://example.org"})[0], 400)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -162,32 +162,41 @@ def times_of(doc, paras):
     return out
 
 
-def store_capture(pid, url, yt, snapshot, taken=None):
-    """A video's page sent from the browser with its transcript (yt: extension/reader.js tfYouTube's reading), stored
-    as a document of the library with video.json beside it. ValueError("youtube-notranscript") when it came without
-    one (no captions, or YouTube would not give them)."""
-    from . import local, store
+def store_capture(pid, url, yt, snapshot, taken=None, via="browser"):
+    """A video's page read in a browser with its transcript (yt: extension/reader.js tfYouTube's reading; via "browser",
+    the extension's button, or "app", the desktop app's own window), stored as a document of the library with video.json
+    beside it. ValueError("youtube-notranscript") when it came without one (no captions, or YouTube would not give them)."""
     vid = video_id(url)
     chapters, paras = transcript(yt.get("html") or "")
     if not paras and yt.get("text"):
         chapters, paras = transcript_text(yt.get("text"))
     if not vid or not paras:
         raise ValueError("youtube-notranscript")
-    title = re.sub(r"\s+", " ", str(yt.get("title") or "")).strip()[:300] or vid
-    channel = re.sub(r"\s+", " ", str(yt.get("author") or "")).strip()[:200]
-    published = str(yt.get("published") or "")[:10]
+    return store_video(pid, vid, chapters, paras, title=yt.get("title"), channel=yt.get("author"), published=yt.get("published"),
+                       language=yt.get("language"), spoken=yt.get("spoken"), description=yt.get("description"),
+                       snapshot=snapshot, taken=taken, via=via)
+
+
+def store_video(pid, vid, chapters, paras, title="", channel="", published="", language="", spoken="", description="",
+                snapshot="", taken=None, via="browser"):
+    """A video's transcript (chapters [{title, start}], paragraphs [{start, text, chapter}]) stored as a document of the
+    library, video.json beside it."""
+    from . import local, store
+    title = re.sub(r"\s+", " ", str(title or "")).strip()[:300] or vid
+    channel = re.sub(r"\s+", " ", str(channel or "")).strip()[:200]
+    published = str(published or "")[:10]
     meta = {"id": pid, "version": "", "title": title, "authors": [channel] if channel else [], "date": published,
             "snapshot": time.strftime("%Y-%m-%d"), "abs_url": watch_url(vid), "html_url": "", "license": "",
-            "source": {"kind": "youtube", "site": "YouTube", "url": watch_url(vid), "via": "browser", "video": vid},
+            "source": {"kind": "youtube", "site": "YouTube", "url": watch_url(vid), "via": via, "video": vid},
             "label": f"YouTube · {channel}" if channel else "YouTube",
-            "snapshot_kind": "browser", "snapshot_taken": taken or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "snapshot_kind": via, "snapshot_taken": taken or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "reader": "youtube"}
-    if yt.get("language"):
-        meta["source"]["captions"] = str(yt["language"])[:20]
+    if language:
+        meta["source"]["captions"] = str(language)[:20]
     local.store_doc(pid, article(chapters, paras), meta, "snapshot.html", snapshot or "", lambda folder: (lambda src: src))
     video = {"format": FORMAT, "version": VERSION, "id": vid, "url": watch_url(vid), "channel": channel, "published": published,
-             "language": str(yt.get("language") or "")[:20], "spoken": str(yt.get("spoken") or "")[:20],
-             "description": str(yt.get("description") or "")[:5000],
+             "language": str(language or "")[:20], "spoken": str(spoken or "")[:20], "via": via,
+             "description": str(description or "")[:5000],
              "chapters": chapters, "paragraphs": [{"start": p["start"], "text": p["text"]} for p in paras]}
     try:
         video["times"] = times_of(store.parsed(pid), paras)
@@ -195,6 +204,154 @@ def store_capture(pid, url, yt, snapshot, taken=None):
         video["times"] = {}
     (store.pdir(pid) / "video.json").write_text(json.dumps(video, ensure_ascii=False, indent=1), encoding="utf-8")
     return pid
+
+
+# ── a link pasted: the transcript by yt-dlp, where it is installed ────────────────────────────────────────────────
+# yt-dlp (github.com/yt-dlp/yt-dlp) is the reader's own program, found where agents are (agents.locate; TEXTFOLD_YTDLP
+# names another): it asks YouTube for a video's details (-J: its title, channel, chapters, spoken language and caption
+# tracks) and for one track's captions, which it keeps up with as YouTube changes. The track: the creator's own in the
+# spoken language, else the automatic one made from its sound ("<lang>-orig"), never a translation.
+
+def ytdlp():
+    import os
+    from . import agents
+    own = os.environ.get("TEXTFOLD_YTDLP")
+    if own:
+        return own if os.path.isfile(own) else None
+    return agents.locate("yt-dlp", ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/Library/Python/3.9/bin", "~/AppData/Roaming/Python/Scripts"))
+
+
+def register(url):
+    """A video's id for a link pasted on the landing, its address kept for the fetch (fetch): only where yt-dlp is
+    there to read it; ValueError("youtube-browser") otherwise (the browser's button, or the app)."""
+    from . import store
+    vid = video_id(url)
+    pid = pid_of(vid)
+    if store.has(pid):
+        return pid
+    if not ytdlp():
+        raise ValueError("youtube-browser")
+    d = store.pdir(pid)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "url.txt").write_text(watch_url(vid), encoding="utf-8")
+    return pid
+
+
+def track_of(info):
+    """The caption track to read, from yt-dlp's details: (its key, "subs" or "auto", the spoken language), or None.
+    The spoken language: yt-dlp's "language", else the one of the automatic track made from its sound (<lang>-orig)."""
+    subs = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat" and v}
+    auto = {k: v for k, v in (info.get("automatic_captions") or {}).items() if v}
+    orig = next((k[:-5] for k in auto if k.endswith("-orig")), None)
+    spoken = info.get("language") or orig or (next(iter(subs)) if len(subs) == 1 else None)
+    if not spoken:
+        return None
+    for key in subs:   # the creator's own, in the spoken language (en, en-US, en-GB)
+        if base(key) == base(spoken):
+            return key, "subs", spoken
+    for key in (f"{spoken}-orig", f"{orig}-orig" if orig else None, spoken):
+        if key and key in auto:
+            return key, "auto", spoken
+    return None
+
+
+def _clock_s(t):
+    h, m, s = (["0"] * 3 + t.replace(",", ".").split(":"))[-3:]
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def segments(path):
+    """A captions file yt-dlp wrote as (start, end, words) segments: json3 (YouTube's own: events of word pieces) or
+    WebVTT (cues; an automatic track's rolling lines, each said once)."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    out = []
+    if path.suffix == ".json3":
+        for ev in json.loads(text).get("events") or []:
+            words = "".join(seg.get("utf8", "") for seg in ev.get("segs") or []).replace("\n", " ")
+            words = re.sub(r"\s+", " ", words).strip()
+            if words:
+                t = ev.get("tStartMs", 0) / 1000
+                out.append((t, t + (ev.get("dDurationMs") or 0) / 1000, words))
+        return out
+    last = ""
+    for block in re.split(r"\n\s*\n", text):
+        m = re.search(r"(\d[\d:.,]*)\s+-->\s+(\d[\d:.,]*)", block)
+        if not m:
+            continue
+        lines = [re.sub(r"<[^>]+>", "", x).strip() for x in block[m.end():].splitlines()]
+        for line in [x for x in lines if x]:
+            if line != last:
+                out.append((_clock_s(m.group(1)), _clock_s(m.group(2)), htmlmod.unescape(line)))
+                last = line
+    return out
+
+
+def group(segs, chapters=()):
+    """Segments as paragraphs of speech, as a reader reads them: a paragraph ends at a sentence's end once it has run
+    for 20 seconds, at a pause once it has run for 45, at a minute in any case, and where a chapter begins."""
+    starts = sorted(c["start"] for c in chapters)
+    paras, cur = [], None
+    for t, end, words in segs:
+        k = sum(1 for s in starts if s <= t + 0.01) - 1 if starts else None
+        if cur is not None:
+            span, gap = t - cur["start"], t - cur["end"]
+            if (k != cur["chapter"] or span >= 60 or (span >= 20 and re.search(r"[.!?。！？]$", cur["text"]))
+                    or (span >= 45 and gap >= 0.6)):
+                paras.append(cur)
+                cur = None
+        if cur is None:
+            cur = {"start": round(t, 2), "end": end, "text": words, "chapter": k if k is not None and k >= 0 else None}
+        else:
+            cur["text"] += " " + words
+            cur["end"] = end
+    if cur:
+        paras.append(cur)
+    return [{"start": p["start"], "text": p["text"], "chapter": p["chapter"]} for p in paras]
+
+
+def fetch(pid, progress=None):
+    """A video registered from a pasted link (register), its transcript read by yt-dlp and stored (store_video).
+    RuntimeError for what went wrong, in words the reader can act on: youtube-ytdlp-missing, youtube-notranscript,
+    or yt-dlp's own last line."""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    from . import agents, store
+    d = store.pdir(pid)
+    if (d / "meta.json").exists() and (d / "source.html").exists():
+        return pid
+    url = store.read_text(d / "url.txt").strip()
+    vid = video_id(url)
+    yt = ytdlp()
+    if not yt or not vid:
+        raise RuntimeError("youtube-ytdlp-missing")
+
+    def run(args, timeout):
+        r = subprocess.run([*agents.argv(yt), "--no-playlist", "--no-warnings", *args, url], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout, env=agents.child_env())
+        if r.returncode:
+            last = ((r.stderr or r.stdout or "").strip().splitlines() or [f"exited {r.returncode}"])[-1]
+            raise RuntimeError(f"yt-dlp: {last}"[:400])
+        return r.stdout
+    info = json.loads(run(["-J", "--skip-download"], 180))
+    chapters = [{"title": re.sub(r"\s+", " ", str(c.get("title") or "")).strip() or clock(c.get("start_time") or 0),
+                 "start": float(c.get("start_time") or 0)} for c in info.get("chapters") or []]
+    track = track_of(info)
+    if not track:
+        raise RuntimeError("youtube-notranscript")
+    key, kind, spoken = track
+    with tempfile.TemporaryDirectory() as tmp:
+        run(["--skip-download", "--write-subs" if kind == "subs" else "--write-auto-subs", "--sub-langs", key,
+             "--sub-format", "json3/vtt/best", "-o", str(Path(tmp) / "v.%(ext)s")], 180)
+        files = sorted(Path(tmp).glob("v.*"))
+        segs = segments(files[0]) if files else []
+    paras = group(segs, chapters)
+    if not paras:
+        raise RuntimeError("youtube-notranscript")
+    date = str(info.get("upload_date") or "")
+    return store_video(pid, vid, chapters, paras, title=info.get("title"), channel=info.get("channel") or info.get("uploader"),
+                       published=f"{date[:4]}-{date[4:6]}-{date[6:8]}" if len(date) == 8 else "", language=key.replace("-orig", ""),
+                       spoken=spoken, description=info.get("description"), via="yt-dlp")
 
 
 def base(code):

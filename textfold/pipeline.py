@@ -95,7 +95,8 @@ def generate(ref, lang, cfg, force=False, jobs=4, progress=lambda *a: None, log=
         elif pid.startswith("web-"):
             webpage.fetch(pid)
         elif pid.startswith("yt-") and not (store.pdir(pid) / "source.html").exists():
-            raise RuntimeError("youtube-browser")   # (a video comes only from its page in the browser: youtube.py)
+            from . import youtube   # (a link pasted: its transcript by yt-dlp; youtube.py)
+            youtube.fetch(pid, progress)
         d = store.pdir(pid)
     else:
         try:

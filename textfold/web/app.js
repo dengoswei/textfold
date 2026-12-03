@@ -839,7 +839,28 @@
     return job;
   }
   async function submit(paper, lang, force, onUpdate) {
+    if (VIDEO.test(paper) && window.desktop && window.desktop.readVideo) paper = (await viaApp(paper)) || paper;
     return watch(await api('/api/generate', { paper, lang, force: !!force }), onUpdate);
+  }
+  // a YouTube link pasted in the app: stored already; else read in a window of the app's own (desktop main.js
+  // video:read: the extractor of TextFold's browser button), and stored; else it goes to the server as any link does,
+  // which reads it with yt-dlp where that is installed (textfold/youtube.py). YouTube asking for a consent or a sign-in
+  // first: shown once, in the app's YouTube window, and the link read again
+  const VIDEO = /^https?:\/\/(?:(?:www|m)\.)?(?:youtube\.com\/(?:watch\?|shorts\/|live\/)|youtu\.be\/)/i;
+  let videoTrouble = '';
+  async function viaApp(url, again = false) {
+    videoTrouble = '';
+    try { return (await api('/api/video', { url })).paper; } catch (e) { if (e.message !== 'not-stored') return null; }
+    const r = await window.desktop.readVideo(url).catch((e) => ({ error: String(e.message || e) }));
+    const yt = r && r.youtube;
+    if (yt && (yt.html || yt.text)) {
+      try { return (await api('/api/video', { url, youtube: yt })).paper; } catch (e) { videoTrouble = e.message; return null; }
+    }
+    videoTrouble = (r && r.error) || 'youtube-notranscript';
+    if (videoTrouble === 'youtube-consent' && !again && window.desktop.videoSignIn) {
+      if (confirm(t().youtube_consent)) { await window.desktop.videoSignIn(); return null; }
+    }
+    return null;
   }
   // what a PDF says it is, read in the browser: an arXiv id from its margin stamp, a DOI from its metadata or its
   // first page. Only the first page: the second is often the references, full of other papers' ids.
@@ -954,7 +975,9 @@
     : msg === 'no-readme' ? t().no_readme : msg === 'github-limit' ? t().github_limit : msg === 'needs-engine' ? t().pdf_needs
     : msg === 'busy' ? t().engine_busy : msg === 'not-pdf' ? t().not_pdf : msg === 'too-large' ? t().pdf_large
     : msg === 'bad-file' ? t().file_bad : msg === 'no-file' ? t().no_file : msg === 'not-running' ? t().z_off : msg === 'api-off' ? t().z_api_off
-    : msg === 'youtube-browser' ? t().youtube_browser : msg === 'web-notext' ? t().web_notext : msg === 'web-pdf' ? t().web_pdf : msg === 'web-blocked' ? t().web_blocked
+    : msg === 'youtube-browser' ? (videoTrouble ? `${t().youtube_app_failed} ` : '') + t().youtube_browser
+    : msg === 'youtube-notranscript' ? t().youtube_notranscript : msg === 'youtube-ytdlp-missing' ? t().youtube_browser
+    : msg === 'web-notext' ? t().web_notext : msg === 'web-pdf' ? t().web_pdf : msg === 'web-blocked' ? t().web_blocked
     : /^net-down:/.test(msg) ? t().net_down.replace('{host}', msg.slice(9) || '?') : msg);   // (fetch.Unreachable)
 
   // the corner where the page says what is under way, one above the other: a generation, the app's update. Each toast

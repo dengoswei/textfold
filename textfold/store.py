@@ -134,11 +134,8 @@ def resolve(ref):
         return epmc.by_doi(doi)
     from . import youtube
     vid = youtube.video_id(ref)
-    if vid:   # a video: read from its page in the browser (its captions are YouTube's player's), else not at all
-        pid = youtube.pid_of(vid)
-        if has(pid):
-            return pid
-        raise ValueError("youtube-browser")
+    if vid:   # a video: stored (from the browser's button, the app), else read by yt-dlp where it is installed
+        return youtube.register(ref)
     if re.match(r"https?://[^\s/]+\.[^\s/]+", ref, re.I):   # any other web page: its article
         from . import webpage
         return webpage.register(ref)

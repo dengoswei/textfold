@@ -87,6 +87,12 @@ for (const d of ['textfold']) {
   cpSync(path.join(root, d), path.join(app, d), { recursive: true, filter: (src) => !src.includes('__pycache__') });
 }
 writeFileSync(path.join(app, 'requirements.txt'), '# installed into ../python\n');
+// the browser button's reader of a YouTube video (Defuddle and extension/reader.js), which the app runs in a window of
+// its own on a link pasted (main.js video:read)
+for (const f of ['reader.js', 'vendor/defuddle/defuddle.js', 'vendor/defuddle/LICENSE']) {
+  mkdirSync(path.dirname(path.join(app, 'extension', f)), { recursive: true });
+  cpSync(path.join(root, 'extension', f), path.join(app, 'extension', f));
+}
 
 // a quick check that the runtime imports what the server needs (trafilatura: web pages and HTML files)
 run(['-s', '-c', 'import bs4, lxml, PIL, trafilatura, mammoth, openpyxl, pdf_inspector, pypdfium2, textfold.server; print("payload ok")'], { cwd: app, stdio: 'inherit' });

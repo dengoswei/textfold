@@ -84,6 +84,11 @@
                               (tools: an agent on this computer looks it up on the web with its own tools: agents.py)
   POST /api/ask/stop          {req}: that question stopped: its answer, when it comes, is not stored
                               (/api/ask with guide: the reader led to the answer a step at a time, notes.GUIDE)
+  POST /api/video             {url, youtube?}: a YouTube link pasted in the app: {paper, stored: true} when it is stored;
+                              with youtube (extension/reader.js tfYouTube's reading, made in the app's own window: desktop
+                              main.js video:read), stored from it ({paper}; 422 youtube-notranscript); else 404 not-stored.
+                              A link pasted anywhere else goes to /api/generate: read by yt-dlp where it is installed
+                              (youtube.register), else youtube-browser
   POST /api/frame/<id>        {note, data: a JPEG or PNG in base64}: a frame of a video, for the note on that moment
                               (video.js; kept as frames/<note>.jpg, its anchor's "frame"); GET /p/<id>/frames/<file> gives it
   GET  /api/learn/<id>        the reader's cards and explanations on a document (learn.py): {cards, explains, due}
@@ -1125,6 +1130,25 @@ def make_handler(jobs):
                         return self.json({"error": "no-pdf"}, 502)
                     PAGES.pop(m.group(1), None)
                     return self.json({"cut": n})
+                if u.path == "/api/video":   # a YouTube link pasted in the app: stored already, or read in its own window (app.js)
+                    from . import youtube
+                    url = str(body.get("url") or "")
+                    vid = youtube.video_id(url)
+                    if not vid:
+                        return self.json({"error": "not-a-video"}, 400)
+                    pid = youtube.pid_of(vid)
+                    yt = body.get("youtube") if isinstance(body.get("youtube"), dict) else None
+                    if store.readable(pid) and not youtube.mistaken(pid, yt):
+                        return self.json({"paper": pid, "stored": True})
+                    if not yt:
+                        return self.json({"error": "not-stored", "paper": pid}, 404)
+                    try:
+                        if store.has(pid):   # (stored before in another language than it is spoken in: again)
+                            store.trash(pid, library.placement(pid))
+                        youtube.store_capture(pid, url, yt, "", via="app")
+                    except ValueError as e:
+                        return self.json({"error": str(e)}, 422)
+                    return self.json({"paper": pid, "stored": False})
                 m = re.fullmatch(r"/api/frame/([\w.-]+)", u.path)   # a frame of a video, for a note on its moment (video.js)
                 if m and store.valid_id(m.group(1)) and (store.pdir(m.group(1)) / "meta.json").exists():
                     try:

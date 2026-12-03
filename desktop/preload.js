@@ -16,6 +16,9 @@ contextBridge.exposeInMainWorld('desktop', {
   dismissUpdate: () => ipcRenderer.invoke('update:dismiss'),
   onUpdate: (cb) => { ipcRenderer.on('update', (_e, s) => cb(s)); },
   fullScreen: (on) => ipcRenderer.invoke('window:fullscreen', on),
+  // a YouTube video's transcript, read in a window of the app's own (main.js video:read); YouTube shown, to accept or sign in
+  readVideo: (url) => ipcRenderer.invoke('video:read', String(url)),
+  videoSignIn: () => ipcRenderer.invoke('video:signin'),
   // a part of the window as a JPEG (a video's frame: textfold/web/video.js), its bytes
   captureRect: (rect) => ipcRenderer.invoke('capture-rect', { x: rect.x, y: rect.y, width: rect.width, height: rect.height }),
   onFullScreen: (cb) => { ipcRenderer.on('fullscreen', (_e, on) => cb(on)); },

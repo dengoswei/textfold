@@ -37,6 +37,12 @@ def fake_once(prompt, schema, spec, timeout, system):
 
 
 class Profile(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("TEXTFOLD_NO_MODELS", None)   # these tests replace the model with a stand-in
+
     def test_every_callers_schema_is_a_task(self):
         titles = {"type": "object", "properties": {"titles": {"type": "array"}}, "required": ["titles"]}   # (translate._titles)
         want = {"ladder": ladder.SCHEMA, "ladder-section": ladder.SECTION_SCHEMA, "links": links.SCHEMA,

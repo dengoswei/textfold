@@ -1227,6 +1227,13 @@ html.focus footer.zoom, html.focus .chatbtn { transform: translateY(28px); opaci
 html.focus:not(.show-bottom) footer.zoom *, html.focus:not(.show-bottom) .chatbtn { pointer-events: none !important; }
 html.focus.show-bottom footer.zoom, html.focus.show-bottom .chatbtn { transform: none; opacity: 1; }
 @media print { .rpill { display: none !important; } }
+/* how far into the text (reader.js): a line along the foot of the top bar, and "37% · 12 min left" beside the language */
+.rprog { position: fixed; left: 0; right: 0; top: 0; z-index: 21; height: 2px; pointer-events: none; }
+.topbar > .rprog { position: absolute; top: auto; bottom: 0; }
+.rprog i { display: block; height: 100%; width: 0; background: color-mix(in srgb, var(--accent) 70%, transparent); transition: width .25s var(--ease); }
+.rprog-t { order: 3; flex: none; font: 550 12px var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
+@container topbar (max-width: 560px) { .rprog-t { display: none; } }
+@media print { .rprog, .rprog-t { display: none !important; } }
 
 .np-skills { max-height: min(26vh, 13rem); overflow-y: auto; border: 1px solid #aaa8; border-radius: .5rem; padding: .25rem; }
 .np-skills button { display: block; width: 100%; text-align: start; padding: .35rem .5rem; border: 0; background: transparent; color: inherit; cursor: pointer; }

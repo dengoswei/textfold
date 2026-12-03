@@ -444,6 +444,30 @@ class Server(Base):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
+    def test_a_document_cannot_be_deleted_while_its_question_is_answered(self):
+        pid = self.post("/api/import", {"name": "diary.md", "text": TEXT})[1]["paper"]
+        other = self.post("/api/import", {"name": "other.md", "text": "# Other\n\nAnother reading."})[1]["paper"]
+        _, units = self.units(pid)
+        self.note(pid, "n-ask", units["sec-monday"][0], "Its COP stayed above three", kind="ask")
+        spec = {"kind": "agent", "id": "fake/codex/model"}
+        reply = {"answer": "All night.", "takeaway": "It ran all night.", "next": []}
+        deletions = []
+
+        def answer(*args):
+            deletions.append(self.post("/api/papers/delete", {"paper": pid}))
+            code, bulk = self.post("/api/papers/delete", {"papers": [pid, other]})
+            deletions.append((code, bulk["deleted"], bulk["busy"]))
+            return reply, 0
+
+        with mock.patch.object(server.models, "ask_spec", return_value=spec), mock.patch.object(llm, "_once", answer), mock.patch.dict(os.environ):
+            os.environ.pop("TEXTFOLD_NO_MODELS", None)
+            code, result = self.post("/api/ask", {"paper": pid, "id": "n-ask", "question": "How long did it run?"})
+
+        self.assertEqual(deletions, [(409, {"error": "busy"}), (200, [other], [pid])])
+        self.assertEqual((code, result["thread"][-1]["a"]), (200, reply["answer"]))
+        self.assertEqual(self.notes(pid)["n-ask"]["thread"][-1]["a"], reply["answer"])
+        self.assertEqual(self.post("/api/papers/delete", {"papers": [pid]})[1]["deleted"], [pid])
+
     def test_import_with_an_id_replaces_the_text(self):
         code, got = self.post("/api/import", {"name": "diary.md", "text": TEXT})
         self.assertEqual((code, set(got)), (200, {"paper", "title"}))

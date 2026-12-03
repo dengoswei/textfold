@@ -1,4 +1,9 @@
-"""Explicit Codex skills for Ask. Discovery and invocation use the same agent and scratch cwd."""
+"""Explicit Codex skills for Ask.
+
+Listing the skills means starting Codex's app-server (seconds), so the list is kept in memory, per Codex: the / menu
+gets it at once, and one older than TTL is still given while a fresh one is looked up behind it (one lookup at a time:
+those that come meanwhile wait for it). A question with a skill checks the pick against that list, and lists again,
+in the connection it already has, only when the pick is not in it (a skill installed since)."""
 import contextlib
 import json
 import queue
@@ -104,23 +109,105 @@ def connection(spec, timeout):
             proc.stdout.close()
 
 
-def catalog(request, cwd):
-    data = request(2, "skills/list", {"cwds": [cwd], "forceReload": True}).get("data") or []
+TTL = 300   # seconds a listing is given as it is; older, it is still given, and looked up again behind it
+_lock = threading.Lock()
+_cache = {}     # Codex (its runtime, and the command of a custom one) -> (when it was listed, its skills)
+_loading = {}   # Codex -> the lookup under way: {"done": Event, "skills" | "error"}
+
+
+def _key(spec):
+    return spec.get("runtime"), spec.get("command")
+
+
+def forget():
+    """The kept lists dropped (tests; a Codex set up again)."""
+    with _lock:
+        _cache.clear()
+
+
+def catalog(request, cwd, reload=True):
+    data = request(2, "skills/list", {"cwds": [cwd], "forceReload": reload}).get("data") or []
     return [{k: skill.get(k) for k in ("name", "description", "path")}
             for entry in data if isinstance(entry, dict) for skill in entry.get("skills") or []
             if isinstance(skill, dict) and skill.get("enabled") and skill.get("name")]
 
 
-def list_enabled(spec):
-    with connection(spec, 45) as (cwd, request, _):
-        return catalog(request, cwd)
+def _keep(spec, skills):
+    with _lock:
+        _cache[_key(spec)] = (time.monotonic(), skills)
+
+
+def _load(spec):
+    """Listed afresh: one lookup per Codex at a time, those asking meanwhile given what it finds."""
+    key = _key(spec)
+    with _lock:
+        job = _loading.get(key)
+        mine = job is None
+        if mine:
+            job = _loading[key] = {"done": threading.Event()}
+    if not mine:
+        if not job["done"].wait(60):
+            raise RuntimeError("Codex skill request timed out")
+        if "error" in job:
+            raise job["error"]
+        return list(job["skills"])
+    try:
+        with connection(spec, 45) as (cwd, request, _):
+            job["skills"] = catalog(request, cwd)
+        _keep(spec, job["skills"])
+        return list(job["skills"])
+    except Exception as e:
+        job["error"] = e
+        raise
+    finally:
+        with _lock:
+            _loading.pop(key, None)
+        job["done"].set()
+
+
+def _behind(spec):
+    with _lock:
+        if _key(spec) in _loading:
+            return
+
+    def run():
+        try:
+            _load(spec)
+        except Exception:   # (the list kept is given until a lookup works)
+            pass
+    threading.Thread(target=run, daemon=True).start()
+
+
+def cached(spec):
+    """The skills kept for this Codex, or None; an old list is looked up again behind it."""
+    with _lock:
+        hit = _cache.get(_key(spec))
+    if hit is None:
+        return None
+    if time.monotonic() - hit[0] > TTL:
+        _behind(spec)
+    return list(hit[1])
+
+
+def list_enabled(spec, refresh=False):
+    kept = None if refresh else cached(spec)
+    return kept if kept is not None else _load(spec)
+
+
+def _pick(skills, selected):
+    return [s for s in skills if s["name"] == selected["name"]
+            and (not selected.get("path") or s["path"] == selected["path"])]
 
 
 def answer(spec, prompt, schema, system, timeout):
+    selected = spec["skill"]
+    kept = cached(spec)
+    matches = _pick(kept, selected) if kept is not None else []
     with connection(spec, timeout) as (cwd, request, receive):
-        selected = spec["skill"]
-        matches = [s for s in catalog(request, cwd) if s["name"] == selected["name"]
-                   and (not selected.get("path") or s["path"] == selected["path"])]
+        if len(matches) != 1:   # (not in the list kept, or none kept: listed afresh, in this connection)
+            skills = catalog(request, cwd)
+            _keep(spec, skills)
+            matches = _pick(skills, selected)
         if len(matches) != 1:
             raise ValueError("Skill is unavailable or ambiguous. Choose it again from the / menu.")
         skill = matches[0]

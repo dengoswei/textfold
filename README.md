@@ -83,7 +83,7 @@ The button reads a page only when you click it, and hands it to TextFold on this
 
 - **Your language.** Read in many languages, translated sentence by sentence, with every formula as typeset. A document's own levels are written in its own language.
 
-- **Your library, in order.** Search it with ⌘K, keep documents in folders (drag one in, or right-click it), and list it by kind, by when each came in, or by when you last opened it. A new text has a dot, one you are reading a bar for how far you are; at its end, **Mark as done** moves it to the **Archive**, out of the list (right-click to move it back, and ⌘K finds it in either).
+- **Your library, in order.** Search it with ⌘K, keep documents in folders (drag one in, or right-click it), and list it by kind or by when you last opened it; **Archive**, beside them, lists what you have finished. A new text has a dot, one you are reading a bar and the share read; in the reader, the top bar shows how far in you are and the time left at the level you read at. At its end, **Mark as done** moves it to the Archive, out of the list (right-click to move it back, and ⌘K finds it in either).
 
 <table>
 <tr>

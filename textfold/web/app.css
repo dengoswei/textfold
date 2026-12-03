@@ -610,7 +610,9 @@ dialog.settings.news { width: min(560px, calc(100vw - 32px)); }
 .sb-shelf .sb-shn { margin-left: 5px; font: 600 10.5px var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; }
 .sb-shelf button[aria-checked="true"] .sb-shn { color: var(--accent); }
 .sb-new { display: inline-block; width: 7px; height: 7px; margin: 0 6px 1px 0; border-radius: 50%; background: var(--accent); vertical-align: middle; flex: none; }
-.sb-read { display: block; height: 2px; border-radius: 2px; background: var(--line-2); overflow: hidden; margin-top: 2px; }
+.sb-readw { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.sb-read { display: block; flex: 1 1 auto; height: 2px; border-radius: 2px; background: var(--line-2); overflow: hidden; }
+.sb-readp { flex: none; font: 600 10px var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; }
 .sb-read i { display: block; height: 100%; background: color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 2px; }
 .sb-doneat { color: var(--r-result, #2E9E6A); }
 .sb-list:not(.searching) .sb-archfound { display: none; }

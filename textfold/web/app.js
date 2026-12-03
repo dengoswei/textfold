@@ -112,9 +112,10 @@
   let chosenAt = null;        // the one picked last: a Shift-click picks every row shown from it to the one clicked
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const FOLDED = 'textfold.folded';   // the folders shut, kept for next time
-  const SORT = 'textfold.sort';       // the list's order: 'kind' (the default), 'added' (when it came in) or 'opened' (last)
+  const SORT = 'textfold.sort';       // the list's order: 'kind' (the default) or 'opened' (last; never opened: when it came in)
   // which list the sidebar shows: the library (what is being read, and what is new), or the Archive (what was marked
-  // done, latest first; library.py). A search finds a text in either
+  // done, latest first; library.py). One row picks: Kind | Opened (the library, so ordered) | Archive. A search finds a
+  // text in either
   const SHELF = 'textfold.shelf';
   let shelf = store.get(SHELF) === 'archive' ? 'archive' : 'library';
   const folded = new Set((store.get(FOLDED) || '').split(' ').filter(Boolean));
@@ -185,7 +186,8 @@
       // where the reader is with it: new (never opened), how far it is read, or the day it was done
       const isNew = !j && !unfinished && !p.opened && !p.done && !sum, far = Math.round(100 * (p.progress || 0));
       const state = j || unfinished || sum ? '' : p.done ? `<span class="sb-stage sb-doneat">✓ ${esc(T.rd_done_on.replace('{when}', dayName(p.done)))}</span>`
-        : far > 0 && far < 100 ? `<span class="sb-read" title="${esc(T.rd_read.replace('{p}', far))}"><i style="width:${far}%"></i></span>` : '';
+        : far > 0 ? `<span class="sb-readw" title="${esc(T.rd_read.replace('{p}', Math.min(far, 100)))}"><span class="sb-read"><i style="width:${Math.min(far, 100)}%"></i></span>` +
+          `<span class="sb-readp">${Math.min(far, 100)}%</span></span>` : '';
       return `<div class="sb-row${chosen.has(p.id) ? ' chosen' : ''}" data-pid="${p.id}" data-q="${esc(hay(p))}"><a class="sb-item${active ? ' active' : ''}${unfinished ? ' unfinished' : ''}${sum ? ' sb-sum' : ''}" href="${unfinished ? '#' : `/p/${p.id}?lang=${pick(p)}`}"${unfinished ? ` data-resume="${p.id}"` : ''} title="${esc(p.title)}">
         <span class="sb-t">${isNew ? `<i class="sb-new" title="${esc(T.rd_new)}"></i>` : ''}${sum ? NOTES.replace('<svg ', '<svg class="sb-ico" ') : ''}${esc(title)}</span><span class="sb-m">${sum ? `<span class="sb-id">${esc(said)}</span>`
           : `<span class="sb-id">${p.id}</span><span class="sb-langs">${langs}</span>`}</span>
@@ -251,10 +253,9 @@
       </div>
       <div class="sb-find"><input type="search" class="sb-q" value="${esc(sbQuery)}" placeholder="${esc(T.sb_search)}" aria-label="${esc(T.sb_search)}" autocomplete="off" spellcheck="false">` +
         `<button type="button" class="sb-newf" title="${esc(T.f_new)}" aria-label="${esc(T.f_new)}">${FOLDER_NEW}</button></div>
-      <div class="sb-order sb-shelf" role="radiogroup" aria-label="${esc(T.rd_library)}">${[['library', T.rd_library, shelved.length, T.rd_tab_tip], ['archive', T.rd_archive, done.length, T.rd_arch_tip]].map(([k, name, n, tip]) =>
-        `<button type="button" role="radio" aria-checked="${k === shelf}" data-shelf="${k}" title="${esc(tip)}">${esc(name)}<span class="sb-shn">${n}</span></button>`).join('')}</div>
-      ${shelf === 'archive' ? '' : `<div class="sb-order" role="radiogroup" aria-label="${esc(T.sort_label)}">${['kind', 'added', 'opened'].map((o) =>
-        `<button type="button" role="radio" aria-checked="${o === order}" data-sort="${o}" title="${esc(T[`sort_${o}`])}">${esc(T[`by_${o}`])}</button>`).join('')}</div>`}
+      <div class="sb-order sb-shelf" role="radiogroup" aria-label="${esc(T.sort_label)}">${['kind', 'opened'].map((o) =>
+        `<button type="button" role="radio" aria-checked="${shelf === 'library' && o === order}" data-sort="${o}" title="${esc(T[`sort_${o}`])}">${esc(T[`by_${o}`])}</button>`).join('')}` +
+        `<button type="button" role="radio" aria-checked="${shelf === 'archive'}" data-shelf="archive" title="${esc(T.rd_arch_tip)}">${esc(T.rd_archive)}${done.length ? `<span class="sb-shn">${done.length}</span>` : ''}</button></div>
       ${shelf === 'archive' || groups.length > 1 || fs.length ? '' : `<div class="sb-label">${esc(groups.length ? groups[0][0] : T.papers)}</div>`}
       <nav class="sb-list${chosen.size ? ' choosing' : ''}">${pending.map(pend).join('')}${listed_ || (pending.length ? '' : `<div class="sb-empty">${esc(T.empty)}</div>`)}</nav>
       ${chosen.size ? `<div class="sb-chosen" role="toolbar" aria-label="${esc(T.sel_n.replace('{n}', chosen.size))}" title="${esc(selTip(T))}">` +
@@ -556,7 +557,7 @@
     catch (err) { alert(err.message); }
     renderSidebar();
   }
-  function sortOrder() { const o = store.get(SORT); return ['added', 'opened'].includes(o) ? o : 'kind'; }
+  function sortOrder() { const o = store.get(SORT); return o === 'opened' || o === 'added' ? 'opened' : 'kind'; }   // ('added': an order no longer offered)
   // a folder's actions, in a small menu by its ⋯ (or at a right click on its name)
   function closeMenu() {
     if (!menu) return;
@@ -704,8 +705,11 @@
     else if (b.matches('.sb-cmove')) { e.stopPropagation(); if (menu) closeMenu(); else chosenMenu(b); }
     else if (b.matches('.sb-cdel')) deleteChosen([...chosen]);
     else if (b.matches('.sb-cx')) clearChosen();
-    else if (b.matches('.sb-order [data-sort]')) { store.set(SORT, b.dataset.sort); renderSidebar(); }
-    else if (b.matches('.sb-shelf [data-shelf]')) { shelf = b.dataset.shelf; store.set(SHELF, shelf); chosen.clear(); renderSidebar(); }
+    else if (b.matches('.sb-order [data-sort]')) {   // (an order is the library's: from the Archive, back to it)
+      store.set(SORT, b.dataset.sort);
+      if (shelf !== 'library') { shelf = 'library'; store.set(SHELF, shelf); chosen.clear(); }
+      renderSidebar();
+    } else if (b.matches('.sb-shelf [data-shelf]')) { shelf = b.dataset.shelf; store.set(SHELF, shelf); chosen.clear(); renderSidebar(); }
     else if (b.matches('.sb-fhead')) {   // shut, or open again
       const id = b.closest('.sb-folder').dataset.folder;
       if (folded.has(id)) folded.delete(id); else folded.add(id);

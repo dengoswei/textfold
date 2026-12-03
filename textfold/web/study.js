@@ -401,9 +401,10 @@
   labels();
   rateBox.title = T().lr_ls_rate;
   loadCards();
-  // ── how far it is read, and the end of the text (app only: library.py keeps them). The furthest paragraph reached, as a
-  //    share of them all, goes to the library as the reader scrolls (only ever further). Past the last section, a card:
-  //    mark it done (it goes to the Archive, out of the library's list), or first test oneself on it while it is fresh ──
+  // ── how far it is read, and the end of the text (app only: library.py keeps them). The furthest paragraph reached, as
+  //    the share of the text's words before it (reader.js, study.share), goes to the library as the reader scrolls (only
+  //    ever further). Past the last section, a card: mark it done (it goes to the Archive, out of the library's list), or
+  //    first test oneself on it while it is fresh ──
   if (APP) {
     const ids = D.chunks.flatMap((c) => c.units).filter((uid) => D.units[uid]);
     const index = new Map(ids.map((uid, k) => [uid, k]));
@@ -421,8 +422,9 @@
       ticking = true;
       setTimeout(() => {
         ticking = false;
-        const at = S.here().unit;
-        if (at && index.has(at) && ids.length) reached((index.get(at) + 1) / ids.length);
+        const share = S.share ? S.share() : null, at = share == null && S.here().unit;   // (by the words, as the top bar has it)
+        if (share != null) reached(share);
+        else if (at && index.has(at) && ids.length) reached((index.get(at) + 1) / ids.length);
       }, 700);
     }, { passive: true });
     addEventListener('pagehide', () => send(true));

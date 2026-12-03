@@ -2480,7 +2480,10 @@
   }
   const where = (uid) => { const c = chunkOf[uid]; return figLabel(uid) || (c ? (c.num ? (/\s/.test(c.num) ? c.num : `§${c.num}`) : (trOf(c) || c).title.replace(/\$/g, '')) : ''); };   // "Appendix D" says what it is
   // a cited paragraph: its section and its place in it (§1 ¶8), so two cites in one section are told apart
-  const citeLabel = (uid) => { const c = chunkOf[uid], k = c ? c.units.indexOf(uid) : -1; return figLabel(uid) || `${where(uid) || uid}${c && c.units.length > 1 && k >= 0 ? ` ¶${k + 1}` : ''}`; };
+  // a video's moments (video.js; textfold/youtube.py): a paragraph's, as the clock says it
+  const clockOf = (s) => { s = Math.max(0, Math.floor(s)); const hh = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return hh ? `${hh}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; };
+  const timeOf = (uid) => (D.video && D.video.times && typeof D.video.times[uid] === 'number' ? D.video.times[uid] : null);
+  const citeLabel = (uid) => { const c = chunkOf[uid], k = c ? c.units.indexOf(uid) : -1, tm = timeOf(uid); return (figLabel(uid) || `${where(uid) || uid}${c && c.units.length > 1 && k >= 0 ? ` ¶${k + 1}` : ''}`) + (tm != null ? ` · ${clockOf(tm)}` : ''); };
   // the point of a cited paragraph, in the language being read: what a citation shows under the pointer
   const unitTake = (uid) => {
     const u = U[uid], z = u && (u.tr || {})[lang], lad = z ? z.lad : u && u.lad;
@@ -2512,15 +2515,17 @@
     field.focus();
     field.setSelectionRange(q.length, q.length);
   }
+  let turnFrame = false;   // (the conversation being drawn is on a moment of a video with its frame: openNote)
   function turnHtml(x, last, k, del) {
     const t = T[ui];
+    const sight = x.a && !x.pending && turnFrame ? `<div class="np-saw${x.saw ? ' on' : ''}">${esc(x.saw ? t.vd_saw : t.vd_unseen)}</div>` : '';
     const said = x.pending ? `<div class="np-wait">${esc(t.n_thinking)}</div>`
       : x.demo ? `<div class="np-demo">${esc(t.n_demo)} <a href="${REPO}" target="_blank" rel="noopener">${esc(t.n_demo_link)} →</a></div>`
       : x.error ? `<div class="np-err">${esc(t.n_failed)}: ${esc(x.error)}</div>`
       : `<div class="np-a">${answerHtml(x.a)}</div>` + (/\[\[/.test(x.a || '') ? '' : (x.cites && x.cites.length ? `<div class="np-cites">${x.cites.map((c) => `<button type="button" class="np-cite" data-to="${esc(c)}">${esc(citeLabel(c))}</button>`).join('')}</div>` : '')) +   // an answer from before inline citations: its list
         (last && ((x.next && x.next.length) || x.guide) ? `<div class="np-next">${tryRow([...(x.next || []), ...(x.guide ? [t.lr_reveal_answer] : [])])}</div>` : '');
     const out = del && !x.pending ? `<button type="button" class="np-tdel" data-turn="${k}" title="${esc(t.n_turn_del)}" aria-label="${esc(t.n_turn_del)}">×</button>` : '';
-    return `<div class="np-turn${x.guide ? ' guided' : ''}">${out}<div class="np-q">${esc(x.q)}</div>${said}</div>`;
+    return `<div class="np-turn${x.guide ? ' guided' : ''}">${out}<div class="np-q">${esc(x.q)}</div>${said}${sight}</div>`;
   }
   // the field to ask in, with its send button; while a question is under way the button stops it, and the next question
   // can be written meanwhile, to be sent once the answer is in
@@ -2582,6 +2587,7 @@
     const was = popNote && popNote.id === n.id && npop.querySelector('.np-input'), typed = was ? was.value : '';   // (drawn again: what is written stays)
     popNote = n; popDraft = draft;
     const t = T[ui], a = n.anchor, ask = n.kind === 'ask';
+    turnFrame = !!a.frame;
     let body;
     if (ask) {
       const turns = turnsOf(n), waiting = turns.some((x) => x.pending), failed = turns.length && turns[turns.length - 1].error;
@@ -2593,7 +2599,10 @@
       body = `<textarea class="np-text" rows="3" placeholder="${esc(t.n_note_ph)}">${esc(n.text || '')}</textarea>`;
     }
     const q = passage(a), at = a.shown ? lineAt(a) + (lineGone(a) ? ` · ${t.n_line_changed}` : '') : ask ? askedAt(a) : '';
-    npop.innerHTML = `<div class="np-quote${a.shown ? ` ai l${a.level}` : ''}${ask ? ` tn-${toneOf(n)}` : toneCls(n)}"><span class="np-where">${esc(whereA(a))}</span> ${texLite(clipTex(q, 160))}` +
+    // a note on a moment of a video: when (a click plays from there: video.js), and its frame
+    const moment = typeof a.at === 'number' ? `<button type="button" class="np-moment" data-t="${a.at}" title="${esc(t.vd_play_from.replace('{t}', clockOf(a.at)))}">▶ ${esc(clockOf(a.at))}</button>` +
+      (a.frame ? `<img class="np-frame" alt="" src="/p/${encodeURIComponent(D.meta.id)}/${esc(a.frame)}">` : '') : '';
+    npop.innerHTML = `<div class="np-quote${a.shown ? ` ai l${a.level}` : ''}${ask ? ` tn-${toneOf(n)}` : toneCls(n)}">${moment}<span class="np-where">${esc(whereA(a))}</span> ${texLite(clipTex(q, 160))}` +
       `${at ? `<span class="np-at">${esc(at)}</span>` : ''}</div>${body}` +
       (draft ? '' : `<div class="np-acts">${!ask && !whole(a) ? `${swatches('shade', toneOf(n), shadeOf(n))}<button type="button" data-act="ask">${esc(t.n_ask)}</button>` : ''}` +
         (D.app && !whole(a) ? `<button type="button" data-act="review" title="${esc(t.lr_note_tip)}">${esc(t.lr_note)}</button>` : '') +
@@ -2788,6 +2797,7 @@
   chatLabel();
   const latestChat = () => notes.filter((x) => x.anchor && whole(x.anchor)).sort((x, y) => (y.updated || '').localeCompare(x.updated || ''))[0] || null;
   function openChat(n, back = '') {
+    turnFrame = false;
     const t = T[ui], keep = !chat.hidden && chat.querySelector('.ch-input');
     const draft = back || (keep ? keep.value : '');
     chatNote = n;
@@ -5453,6 +5463,10 @@ math { font-size: 1.05em; }
       return sc ? { unit: null, section: sc.c.id } : { unit: null, section: null };
     },
     show(uid) { if (unitEl.has(uid)) showEvidence(uid, null); },
+    // a note opened (draft: a new one, kept once it has words or a question), the notes, a new note's id (video.js)
+    openNote(n, draft = false) { closeNote(); openNote(n, draft); },
+    get notes() { return notes; },
+    noteId,
     showSection(cid) { const sc = secs.get(cid); if (sc) go(sc.hd, null); },
     el(uid) { return unitEl.get(uid) || null; },
     head(cid) { const sc = secs.get(cid); return sc ? sc.hd : null; },

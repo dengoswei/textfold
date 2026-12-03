@@ -66,6 +66,11 @@ more than one way, so it can be found again when the text around it changes.
     that brings the equation in (`unit`; the one after it, when the equation opens its section), with `tokens` and
     `sents` null, and its `quote` is the equation in LaTeX, `$…$`. The reader lights the equation whole, at Full and
     Brief, in every language.
+  - `at`, only on a note made on a moment of a video (the reader's Video pane, `web/video.js`): its time, in seconds.
+    The note is on the paragraph being said then (`unit`), with `tokens` and `sents` null and an empty quote. `frame`,
+    with it, where the TextFold app took the frame on screen then: `frames/<note id>.jpg` in the document's folder
+    (served at `/p/<id>/frames/…`). A question on a moment is asked with what was said around it and, for a model that
+    sees pictures, that frame.
   - `lost`, only on a note whose passage was not found again after the text changed: where it was, `{ "unit",
     "section", "tokens", "sents", "since" }` (and, for a note made in a translation, `quote`: its sentences in the
     text's own words, to look for). The note is kept where the reader still lists and shows it: on the paragraph it was
@@ -83,7 +88,7 @@ more than one way, so it can be found again when the text around it changes.
   that is the model's own inference rather than the paper's, and `[[!12]]` is a citation that named no unit (kept, so it
   shows as one that went wrong). Answers from before inline citations have none and list their units in `cites` only. Each question is asked with the turns before it (the last
   six), so a follow-up can say "and why is that?". While the model is answering, the last turn has an empty `a` and
-  `pending: true`; when it failed, `error`. `tools: true`: an agent looked it up on the web with its own tools, and
+  `pending: true`; when it failed, `error`. `saw: true`: the question was on a moment of a video and the model was given its frame. `tools: true`: an agent looked it up on the web with its own tools, and
   its answer gives the pages it drew on as links. `guide: true`: asked with "Guide me" on, the model led the reader to
   the answer a step at a time (a question back, the paragraph to read) rather than giving it. (The first notes stored a single turn as `ask`; it reads as a
   thread of one.)

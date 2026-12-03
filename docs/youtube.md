@@ -32,11 +32,24 @@ paragraph's id with its start. [youtube.py](../textfold/youtube.py) describes it
 The levels are written as for any text. Automatic captions have no punctuation, so their sentences run long and Brief
 picks less well; the creator's own captions read like a text. (Restoring punctuation, word for word, is the next step.)
 
-## In the reader
+## In the reader: watch, pause, ask
 
-- Each paragraph's moment at its left (`4:22`): a click plays the video from there.
-- **Video**, in the top bar: the player in a pane at the lower left (+ larger, ↗ on YouTube at this moment). While it
-  plays, the paragraph being said is lit, and followed down the page unless **Follow** is off.
+- A video opens with its player beside the text (the player at the left, the text at the right, on a screen 1100 px
+  wide or more; ⧉ floats it over the text instead). **Video**, in the top bar, shows or hides it.
+- Each paragraph's moment at its left (`4:22`): a click plays the video from there. While it plays, the paragraph being
+  said is lit, and followed down the page unless **Follow** is off.
+- **Ask about this moment** (key **A**): the video pauses, and a question opens on the paragraph being said. It is asked
+  with what was said from a minute and a half before to half a minute after, each paragraph with its time, so "what does
+  he mean here?" and "what is she doing now?" mean that moment. In the TextFold app the frame on screen is taken too
+  (before the player's pause screen covers it), kept with the note, and given to the model: Claude Code (it opens it with
+  its Read tool), Codex (`-i`), the Claude API and OpenAI-compatible APIs (as an image; a model that takes none is asked
+  again without it). Pi, CodeBuddy and Antigravity answer from what was said. Under the answer: whether the model looked
+  at the frame. Its citations carry their times, and a click there takes the video to that moment too.
+- **Note** (key **N**): a note at this moment, with its frame.
+- **Your moments**, under the player: every question and note made on a moment, by time, with its frame; a click goes
+  back there.
+- In a browser (`textfold serve`) a question carries what was said, not the frame: a page cannot take a picture of
+  another site's player. The app can (Electron's `capturePage`, desktop/main.js `capture-rect`).
 - The player is YouTube's own embed (youtube-nocookie.com), driven by the messages its embed API listens for; no script
   of YouTube's runs in TextFold's page.
 - Study, Listen, notes, Ask and the Archive work as on any text.

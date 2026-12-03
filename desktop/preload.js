@@ -16,5 +16,7 @@ contextBridge.exposeInMainWorld('desktop', {
   dismissUpdate: () => ipcRenderer.invoke('update:dismiss'),
   onUpdate: (cb) => { ipcRenderer.on('update', (_e, s) => cb(s)); },
   fullScreen: (on) => ipcRenderer.invoke('window:fullscreen', on),
+  // a part of the window as a JPEG (a video's frame: textfold/web/video.js), its bytes
+  captureRect: (rect) => ipcRenderer.invoke('capture-rect', { x: rect.x, y: rect.y, width: rect.width, height: rect.height }),
   onFullScreen: (cb) => { ipcRenderer.on('fullscreen', (_e, on) => cb(on)); },
 });

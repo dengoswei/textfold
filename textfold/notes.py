@@ -329,17 +329,18 @@ def _fit(doc, uids, budget, query, lang):
 CONTEXTS = ("lean", "auto", "full")
 
 
-def prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=True, context="auto", limit=None, info=None, guide=False):
+def prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=True, context="auto", limit=None, info=None, guide=False,
+           moment=None):
     """What the model is given (see _prompt): the prompt and the numbers, {"12": "S3.SS2.p4.1", ...}. info, a dict:
     filled with what the prompt was (_prompt's third value). guide: the reader asked to be led to the answer rather than
-    given it (GUIDE)."""
-    text, nums, plan = _prompt(doc, note, question, lang, earlier, ui, tools, full, context, limit, guide)
+    given it (GUIDE). moment: a question about a moment of a video (_moment)."""
+    text, nums, plan = _prompt(doc, note, question, lang, earlier, ui, tools, full, context, limit, guide, moment)
     if info is not None:
         info.update(plan)
     return text, nums
 
 
-def _prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=True, context="auto", limit=None, guide=False):
+def _prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=True, context="auto", limit=None, guide=False, moment=None):
     """What the model is given. A paper short enough (FULL_TOKENS; full) is given in full, first, so that a service that
     keeps a prompt's beginning (DeepSeek, OpenAI, Anthropic) reads it once for every question about it. A longer one is
     given as its map (_map: the sections' summaries and every paragraph's point), first and the same for every
@@ -355,7 +356,7 @@ def _prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=Tr
     full = full and context != "lean"
     paper = _full(doc, tag, max(FULL_MOST, limit or 0) if context == "full" else limit) if full else None
     if paper is None:
-        return _map_prompt(doc, note, question, lang, earlier, ui, tools, order, guide)
+        return _map_prompt(doc, note, question, lang, earlier, ui, tools, order, guide, moment)
     a = note["anchor"]
     units, atoms, chunks = doc["units"], doc["atoms"], doc["chunks"]
     unit = units.get(a.get("unit"))
@@ -386,6 +387,7 @@ def _prompt(doc, note, question, lang, earlier=(), ui=None, tools=False, full=Tr
                 + "\n".join(f"[{tag(uid)}] {line(uid)}" for uid in sec_units[:40] if uid in units))
     talk = _talk(earlier)
     selected = f'The selected text:\n"{quote}"\n\n' if quote else ""
+    said, _ = _moment(doc, a, tag, moment)
     text = f"""Paper: {doc['meta']['title']}
 
 {FULL_HEAD}
@@ -399,7 +401,7 @@ The paper, one line per section:
 
 {where}
 
-{selected}{body}
+{selected}{body}{said}
 
 {talk}The question:
 {question}
@@ -410,6 +412,31 @@ Paragraphs you may cite:
 Any paragraph number in the paper above.
 """
     return kinds.adapt(text, doc["meta"]), {v: k for k, v in order.items()}, {"map": False, "given": set(units), "secs": []}
+
+
+MOMENT_BEFORE, MOMENT_AFTER = 90, 30   # what was said around a moment of a video: from a minute and a half before it
+
+
+def _moment(doc, a, tag, moment):
+    """A question asked about a moment of a video (the note's anchor "at", its seconds; video.js): what was said around
+    it, each paragraph with when it begins, and whether a frame of the video then is attached (moment: {"times":
+    {paragraph id: start}, "frame": True}). Returns the prompt's words for it ("" for any other question) and the
+    paragraphs given."""
+    if not moment or not isinstance(a.get("at"), (int, float)):
+        return "", []
+    from .youtube import clock
+    at, units = float(a["at"]), doc["units"]
+    near = sorted((t, uid) for uid, t in (moment.get("times") or {}).items()
+                  if uid in units and at - MOMENT_BEFORE <= t <= at + MOMENT_AFTER)
+    lines = "\n".join(f"[{tag(uid)}] ({clock(t)}) {plain(units[uid]['toks'], doc['atoms'])}" for t, uid in near)
+    frame = bool(moment.get("frame"))
+    text = (f"\n\nThey paused the video at {clock(at)} and asked about that moment"
+            + (". A frame of the video at that moment is given with this question: it shows what was on screen then" if frame else "")
+            + f". What was being said around then, paragraph by paragraph with when each begins (the last to begin before "
+            f"{clock(at)} was being said at that moment):\n{lines or '(nothing)'}\n\nWords like now, here, this, he or she in the "
+            "question mean that moment." + (" Say what the frame shows only as far as you can see it in the frame; do not "
+                                            "guess at what it does not show." if frame else ""))
+    return text, [uid for _, uid in near]
 
 
 def _chunk_of(doc, a):
@@ -479,7 +506,7 @@ answer as well as you can meanwhile: you will be given their words and asked aga
 an empty list."""
 
 
-def _map_prompt(doc, note, question, lang, earlier, ui, tools, order, guide=False):
+def _map_prompt(doc, note, question, lang, earlier, ui, tools, order, guide=False, moment=None):
     """A paper longer than FULL_TOKENS (or than the model takes): _prompt."""
     tag = lambda uid: order[uid]  # noqa: E731
     a = note["anchor"]
@@ -523,6 +550,7 @@ def _map_prompt(doc, note, question, lang, earlier, ui, tools, order, guide=Fals
     cited = [c for t in list(earlier)[-1:] for c in t.get("cites") or [] if c in units and c not in own and c not in found][:4]
     before = ("Paragraphs the earlier answers cited, in the authors' words:\n" + "\n".join(words(u) for u in cited) + "\n\n") if cited else ""
     selected = f'The selected text:\n"{quote}"\n\n' if quote else ""
+    said, then = _moment(doc, a, tag, moment)
     text = f"""Paper: {doc['meta']['title']}
 Abstract: {abstract}
 
@@ -534,7 +562,7 @@ A reader of this paper {"asked about it" if whole else "selected some text and a
 
 {where}
 
-{selected}{body}
+{selected}{body}{said}
 
 Passages from elsewhere in the paper that share words with the question:
 {passages or "(none)"}
@@ -548,7 +576,7 @@ Passages from elsewhere in the paper that share words with the question:
 Paragraphs you may cite:
 Any paragraph number in the paper's map above.
 """
-    given = set(own) | set(found) | set(cited) | set(opening)
+    given = set(own) | set(found) | set(cited) | set(opening) | set(then)
     return kinds.adapt(text, doc["meta"]), {v: k for k, v in order.items()}, {"map": True, "given": given, "secs": secs}
 
 
@@ -667,14 +695,20 @@ def ask(pid, nid, question, spec, timeout=300, ui=None, req=None, context="auto"
     ui = ui if ui in langs.LANGS else None
     context = context if context in CONTEXTS else "auto"
     plan = {"map": False}   # (what the prompt was: prompt fills it)
-    text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools, context=context, limit=limit, info=plan, guide=guide)
-    call = lambda text, schema: llm.call(text, schema, spec, store.pdir(pid) / "llm-cache", timeout=timeout, system=kinds.adapt(SYSTEM_ASK, doc["meta"]))  # noqa: E731
+    moment, images = _moment_of(pid, doc, note, spec)
+    text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools, context=context, limit=limit, info=plan, guide=guide, moment=moment)
+    seen = {}
+    def call(text, schema):
+        rec = llm.call(text, schema, spec, store.pdir(pid) / "llm-cache", timeout=timeout, system=kinds.adapt(SYSTEM_ASK, doc["meta"]),
+                       **({"images": images} if images else {}))
+        seen["saw"] = bool(images) and rec[0].get("saw", True)
+        return rec
     try:
         rec, _ = call(text, ASK_MAP_SCHEMA if plan.get("map") else ASK_SCHEMA)
     except RuntimeError as e:   # the paper in full, more than this model takes: asked again as a long paper is
         if plan.get("map") or not TOO_LONG.search(str(e)):
             raise
-        text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools, full=False, info=plan, guide=guide)
+        text, nums = prompt(doc, note, question, lang, done[-6:], ui, tools, full=False, info=plan, guide=guide, moment=moment)
         rec, _ = call(text, ASK_MAP_SCHEMA)
     out = rec["out"]
     if plan.get("map"):   # answered from the map: once more with the paragraphs it asked for, or cited unread, in their words
@@ -697,7 +731,47 @@ def ask(pid, nid, question, spec, timeout=300, ui=None, req=None, context="auto"
     return _settle(pid, nid, {"q": question, "a": answer, "takeaway": CITE.sub("", out["takeaway"]).strip(),
                               "cites": cites, "next": [q for q in nxt if q][:2],
                               "model": spec["id"], "lang": lang, "at": now(), **({"tools": True} if tools else {}),
-                              **({"guide": True} if guide else {})}, req)
+                              **({"guide": True} if guide else {}), **({"saw": True} if seen.get("saw") else {})}, req)
+
+
+FRAME = re.compile(r"frames/n-[a-z0-9]{1,24}\.(?:jpg|png)")
+
+
+def frame_path(pid, rel):
+    """A note's frame (its anchor's "frame": frames/<note id>.jpg, in its document's folder), or None."""
+    if not isinstance(rel, str) or not FRAME.fullmatch(rel):
+        return None
+    f = store.pdir(pid) / rel
+    return f if f.is_file() else None
+
+
+def _moment_of(pid, doc, note, spec):
+    """For a question on a moment of a video: what the prompt says of it (_moment), and its frame, for a model that sees
+    pictures (llm.sees). (None, []) for any other question."""
+    a = note.get("anchor") or {}
+    if not isinstance(a.get("at"), (int, float)):
+        return None, []
+    from . import youtube
+    v = youtube.reader_data(pid, doc) or {}
+    f = frame_path(pid, a.get("frame"))
+    images = [f] if f and llm.sees(spec) else []
+    return {"times": v.get("times") or {}, "frame": bool(images)}, images
+
+
+def save_frame(pid, nid, data):
+    """A note's frame, as the reader's app took it (video.js): JPEG or PNG bytes, kept as frames/<note id>.jpg (.png).
+    Returns its path as the note's anchor names it."""
+    if not re.fullmatch(r"n-[a-z0-9]{1,24}", nid or ""):
+        raise ValueError("bad note")
+    if not data or len(data) > 4 * 2**20:
+        raise ValueError("bad frame")
+    ext = "png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "jpg" if data[:3] == b"\xff\xd8\xff" else None
+    if not ext:
+        raise ValueError("bad frame")
+    d = store.pdir(pid) / "frames"
+    d.mkdir(exist_ok=True)
+    (d / f"{nid}.{ext}").write_bytes(data)
+    return f"frames/{nid}.{ext}"
 
 
 def _spent(f):

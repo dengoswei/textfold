@@ -868,8 +868,9 @@ def result_of(got):
     return next((x for x in reversed(rows) if isinstance(x, dict) and x.get("type") == "result"), None)
 
 
-def run_codex(model, prompt, schema, system, effort, timeout, tools=False, cmd=None):
-    """(cmd: the command that starts it, a custom agent's; else the Codex found here)"""
+def run_codex(model, prompt, schema, system, effort, timeout, tools=False, cmd=None, images=()):
+    """(cmd: the command that starts it, a custom agent's; else the Codex found here. images: pictures given with the
+    prompt, -i)"""
     if cmd is None:
         path = path_of("codex")
         if not path:
@@ -880,7 +881,7 @@ def run_codex(model, prompt, schema, system, effort, timeout, tools=False, cmd=N
         sf.write_text(json.dumps(_strict(schema)), encoding="utf-8")
         # (tools: its web search too; the sandbox stays read-only)
         args = [*cmd, *(["--search"] if tools else []), "exec", *CODEX_LEAN, "--ephemeral", "--skip-git-repo-check", "-s", "read-only",
-                "-m", model, "--output-schema", str(sf), "-o", str(of)]
+                *[a for x in images or () for a in ("-i", str(x))], "-m", model, "--output-schema", str(sf), "-o", str(of)]
         # off is "none" (gpt-5.5 takes it, and refuses "minimal"); a model that refuses "none" runs at "low"
         for level in (["none", "low"] if effort == "off" else [effort]):
             of.unlink(missing_ok=True)

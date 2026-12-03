@@ -162,14 +162,21 @@ def reasoning(base, level):
     return own + generic + [{}]
 
 
-def call(prompt, schema, spec, system, timeout):
+def call(prompt, schema, spec, system, timeout, images=()):
+    """(images: pictures sent as image parts of the question, as data URLs)"""
     base = (spec.get("base") or "https://api.openai.com/v1").rstrip("/")
     level = spec.get("effort")
+    text = f"{prompt}\n\nReply with one JSON object that matches this JSON Schema:\n{json.dumps(schema)}"
+    if images:
+        from .llm import image_parts
+        content = [{"type": "text", "text": text}, *({"type": "image_url", "image_url": {"url": f"data:{k};base64,{b}"}} for k, b in image_parts(images))]
+    else:
+        content = text
     body = {
         "model": spec["model"],
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": f"{prompt}\n\nReply with one JSON object that matches this JSON Schema:\n{json.dumps(schema)}"},
+            {"role": "user", "content": content},
         ],
     }
     headers = {"Content-Type": "application/json", **auth(base, spec.get("api_key"))}

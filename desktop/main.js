@@ -281,6 +281,18 @@ ipcMain.handle('save-file', async (e, name, data) => {
   await fs.promises.writeFile(r.filePath, typeof data === 'string' ? data : Buffer.from(data));
   return r.filePath;
 });
+// a part of the window as a picture (a video's frame, where its player is: textfold/web/video.js), for a question on
+// that moment: the page can draw no picture of another site's player itself. JPEG bytes, at most 1280 wide; null
+// where there is nothing to take
+ipcMain.handle('capture-rect', async (e, rect) => {
+  const n = (v) => Math.max(0, Math.round(Number(v) || 0));
+  const r = { x: n(rect && rect.x), y: n(rect && rect.y), width: n(rect && rect.width), height: n(rect && rect.height) };
+  if (r.width < 16 || r.height < 16) return null;
+  let img = await e.sender.capturePage(r);
+  if (img.isEmpty()) return null;
+  if (img.getSize().width > 1280) img = img.resize({ width: 1280, quality: 'good' });
+  return img.toJPEG(82);
+});
 // the folder the library is to go to, or the library to open (Settings: textfold/storage_settings.py), in the system's
 // own dialog: its path, or null
 ipcMain.handle('storage:choose-folder', async (e) => {

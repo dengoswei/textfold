@@ -1375,3 +1375,49 @@ html[data-level="0"] .u > .vt, html.morphing .u > .vt { display: none; }
 .u.tf-playing > .vt { opacity: 1; color: var(--accent); }
 @media print { .videobtn, .vidpane, .u > .vt { display: none !important; } }
 html.video-on body { padding-bottom: 260px; }   /* (the text's end scrolls clear of the pane) */
+
+/* watching beside the text (video.js): the player and your moments at the left, the text at the right, as the PDF
+   beside a paper is; floating over the text on a narrow screen */
+html.watch { --vidw: min(44vw, 820px); }
+html.watch body, html.app.watch body { padding-left: calc(var(--rail, 0px) + var(--vidw)); padding-bottom: 0; }
+html.watch footer.zoom, html.app.watch footer.zoom { left: calc(var(--rail, 0px) + var(--vidw)); }
+html.watch .lk, html.watch .lside .ncard { width: auto; max-width: 100%; }
+html.watch .chunk > .side, html.watch .chunk > .lside { position: static; }
+.vidpane.side { top: 0; bottom: 0; left: var(--rail, 0px) !important; width: var(--vidw); border-radius: 0; border: 0; border-right: 1px solid var(--line);
+  box-shadow: none; display: flex; flex-direction: column; background: var(--surface); z-index: 21; }
+.vidpane.side .vp-head { padding-top: 10px; }
+.vidpane .vp-moments { display: none; }
+.vidpane.side .vp-moments { display: block; flex: 1 1 auto; overflow-y: auto; padding: 4px 10px 16px; }
+.vp-bar { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-top: 1px solid var(--line-2); }
+.vp-now { font: 600 12.5px var(--mono); color: var(--ink-2); min-width: 46px; }
+.vp-bar button { display: inline-flex; align-items: center; gap: 6px; font: 600 12.5px var(--sans); color: var(--ink-2); background: var(--card);
+  border: 1px solid var(--line); border-radius: 999px; padding: 4px 11px; cursor: pointer; }
+.vp-bar .vp-ask { background: var(--btn); color: var(--on-btn); border-color: transparent; }
+.vp-bar .vp-ask:hover { background: var(--btn-hover); }
+.vp-bar .vp-note:hover { border-color: var(--accent); color: var(--accent); }
+.vp-bar kbd { font: 600 10px var(--mono); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; opacity: .7; }
+.vp-nosnap { color: var(--muted); cursor: help; font-size: 13px; }
+.vp-mh { font: 650 12px var(--sans); color: var(--muted); margin: 6px 4px; }
+.vp-mnone { font-size: 12.5px; color: var(--muted); margin: 4px; }
+.vp-m { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 6px; cursor: pointer;
+  font: 13px var(--sans); color: var(--ink-2); }
+.vp-m:hover { background: var(--card); }
+.vp-mt { font: 600 11.5px var(--mono); color: var(--accent); min-width: 44px; }
+.vp-mk { flex: none; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font: 700 11px var(--sans); }
+.vp-mk.ask { background: var(--accent-soft); color: var(--accent); }
+.vp-mk.note { background: color-mix(in srgb, var(--lv-src) 50%, var(--card)); color: var(--ink-2); }
+.vp-ms { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vp-m img { flex: none; width: 64px; height: 36px; object-fit: cover; border-radius: 4px; }
+/* a note on a moment (reader.js openNote): when, and its frame; whether the model looked at it */
+.np-moment { font: 600 11.5px var(--mono); color: var(--accent); background: var(--accent-soft); border: 0; border-radius: 999px; padding: 1px 8px; margin-right: 6px; cursor: pointer; }
+.np-frame { display: block; width: 100%; max-height: 180px; object-fit: contain; background: #000; border-radius: 8px; margin: 6px 0; }
+.np-saw { font: 11.5px var(--sans); color: var(--muted); margin-top: 4px; }
+.np-saw.on { color: var(--r-result); }
+@media (max-width: 1099px) { html.watch body, html.app.watch body { padding-left: var(--rail, 0px); } }
+@media print { html.watch body, html.app.watch body { padding-left: 0; } }
+/* (watching: the top bar has the text's width only, its buttons by their icons) */
+html.watch .tagline { display: none; }
+html.watch .studybtn span, html.watch .listenbtn span, html.watch .videobtn span { display: none; }
+html.watch .studybtn, html.watch .listenbtn, html.watch .videobtn { padding: 5px 7px; }
+.u > .vt { z-index: 2; }
+.u[style*="--note-bar"] > .vt { left: -74px; }   /* (clear of the bar of its notes) */
